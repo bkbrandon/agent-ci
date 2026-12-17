@@ -1,0 +1,492 @@
+name: Reusable PR Code Review Agent
+
+on:
+  workflow_call:
+    inputs:
+      engine_repo:
+        description: 'Shared platform repository hosting reviewer/ and criteria-packs/'
+        type: string
+        required: false
+        default: 'bkbrandon/agent-ci'
+      engine_ref:
+        description: 'Git ref of engine_repo to execute'
+        type: string
+        required: false
+        default: 'main'
+      config_path:
+        description: 'Path inside caller repo to review-agent.yml'
+        type: string
+        required: false
+        default: '.github/review-agent.yml'
+      evidence_artifact_pattern:
+        description: 'Optional Stage 1 artifact glob pattern (e.g. security-evidence-*)'
+        type: string
+        required: false
+        default: ''
+      human_reviewer_login:
+        description: 'Optional comma-separated human reviewer login(s) overriding config'
+        type: string
+        required: false
+        default: ''
+      gcp_project_id:
+        description: 'GCP Project ID for Vertex AI'
+        type: string
+        required: false
+        default: ''
+      gcp_vertex_location:
+        description: 'Vertex AI endpoint location'
+        type: string
+        required: false
+        default: 'global'
+      wif_reviewer_provider:
+        description: 'GCP Workload Identity Provider resource name'
+        type: string
+        required: false
+        default: ''
+      wif_reviewer_service_account:
+        description: 'GCP Vertex-only Service Account email'
+        type: string
+        required: false
+        default: ''
+      review_model:
+        description: 'Primary deep judge model'
+        type: string
+        required: false
+        default: 'gemini-4-neon'
+      scout_model:
+        description: 'Phase-1 context scout model'
+        type: string
+        required: false
+        default: 'gemini-4-hydrogen'
+      risk_threshold:
+        description: 'Optional numeric risk threshold override (empty reads config)'
+        type: string
+        required: false
+        default: ''
+      reviewer_gh_app_id:
+        description: 'Reviewer GitHub App ID'
+        type: string
+        required: false
+        default: ''
+      agent_gh_app_id:
+        description: 'Engineer/Merge GitHub App ID'
+        type: string
+        required: false
+        default: ''
+      enable_fast_track_merge:
+        description: 'Enable zero-LLM fast-track merge and merged-PR label cleanup'
+        type: boolean
+        required: false
+        default: true
+    secrets:
+      REVIEWER_GH_APP_PRIVATE_KEY:
+        description: 'Reviewer GitHub App PEM private key'
+        required: true
+      AGENT_GH_APP_PRIVATE_KEY:
+        description: 'Engineer/Merge GitHub App PEM private key'
+        required: false
+
+permissions: {}
+
+jobs:
+  check-config:
+    name: Check Reviewer Config
+    if: |
+      (github.event_name == 'pull_request' && (github.event.action != 'closed' || github.event.pull_request.merged == true)) ||
+      (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' && (inputs.human_reviewer_login == '' || github.event.review.user.login == inputs.human_reviewer_login)) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/merge')) && ((inputs.human_reviewer_login != '' && github.event.comment.user.login == inputs.human_reviewer_login) || (inputs.human_reviewer_login == '' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR'))))
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      configured: ${{ steps.cfg.outputs.configured }}
+      app_configured: ${{ steps.cfg.outputs.app_configured }}
+      agent_configured: ${{ steps.cfg.outputs.agent_configured }}
+    steps:
+      - name: Check WIF and GitHub App config
+        id: cfg
+        env:
+          GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+          WIF_REVIEWER_PROVIDER: ${{ inputs.wif_reviewer_provider }}
+          WIF_REVIEWER_SERVICE_ACCOUNT: ${{ inputs.wif_reviewer_service_account }}
+          REVIEWER_GH_APP_ID: ${{ inputs.reviewer_gh_app_id }}
+          HAS_APP_KEY: ${{ secrets.REVIEWER_GH_APP_PRIVATE_KEY != '' }}
+          AGENT_GH_APP_ID: ${{ inputs.agent_gh_app_id }}
+          HAS_AGENT_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [[ -n "$REVIEWER_GH_APP_ID" && "$HAS_APP_KEY" == "true" ]]; then
+            echo "app_configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app_configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ -n "$AGENT_GH_APP_ID" && "$HAS_AGENT_KEY" == "true" ]]; then
+            echo "agent_configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "agent_configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ -n "$GCP_PROJECT_ID" && -n "$WIF_REVIEWER_PROVIDER" && -n "$WIF_REVIEWER_SERVICE_ACCOUNT" && -n "$REVIEWER_GH_APP_ID" && "$HAS_APP_KEY" == "true" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### PR Code Review Agent Pending One-Time Setup"
+              echo "Configure \`GCP_PROJECT_ID\`, \`WIF_REVIEWER_PROVIDER\`, \`WIF_REVIEWER_SERVICE_ACCOUNT\`, \`REVIEWER_GH_APP_ID\`, and \`REVIEWER_GH_APP_PRIVATE_KEY\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  review-pr:
+    name: AI PR Code Review
+    needs: check-config
+    if: |
+      needs.check-config.outputs.configured == 'true' &&
+      (
+        (github.event_name == 'pull_request' && github.event.action != 'closed' && !github.event.pull_request.draft) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && startsWith(github.event.comment.body, '/review'))
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+      GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+      GCP_VERTEX_LOCATION: ${{ inputs.gcp_vertex_location }}
+      GOOGLE_GENAI_USE_VERTEXAI: 'true'
+      GOOGLE_CLOUD_PROJECT: ${{ inputs.gcp_project_id }}
+      GOOGLE_CLOUD_LOCATION: ${{ inputs.gcp_vertex_location }}
+      ANTIGRAVITY_REVIEW_MODEL: ${{ inputs.review_model }}
+      ANTIGRAVITY_SCOUT_MODEL: ${{ inputs.scout_model }}
+      REVIEW_RISK_THRESHOLD: ${{ inputs.risk_threshold }}
+      HUMAN_REVIEWER_LOGIN: ${{ inputs.human_reviewer_login }}
+      REVIEWER_GH_APP_ID: ${{ inputs.reviewer_gh_app_id }}
+      REVIEWER_GH_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_GH_APP_PRIVATE_KEY }}
+      CONFIG_REL_PATH: ${{ inputs.config_path }}
+    steps:
+      - name: Checkout shared review engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+
+      - name: Checkout trusted default branch for config and CODEOWNERS
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted-repo
+          persist-credentials: false
+
+      - name: Resolve PR ref
+        id: pr_ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            echo "head_sha=${EVENT_HEAD_SHA}" >> "$GITHUB_OUTPUT"
+            echo "base_ref=${EVENT_BASE_REF}" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=refs/pull/${PR_NUMBER}/head" >> "$GITHUB_OUTPUT"
+          else
+            PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+            HEAD_SHA=$(jq -r '.head.sha' <<<"$PR_JSON")
+            BASE_REF=$(jq -r '.base.ref' <<<"$PR_JSON")
+            if [[ -z "$HEAD_SHA" || "$HEAD_SHA" == "null" || -z "$BASE_REF" || "$BASE_REF" == "null" ]]; then
+              echo "::error::Failed to resolve head SHA or base ref for PR #${PR_NUMBER}"
+              exit 1
+            fi
+            echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+            echo "base_ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=refs/pull/${PR_NUMBER}/head" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout PR workspace (read-only mount)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.pr_ref.outputs.checkout_ref }}
+          path: pr-workspace
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch PR head and base refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.pr_ref.outputs.head_sha }}
+          BASE_REF: ${{ steps.pr_ref.outputs.base_ref }}
+        run: |
+          BASIC_CREDS="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${BASIC_CREDS}"
+          git -C "${GITHUB_WORKSPACE}/pr-workspace" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || \
+            git -C "${GITHUB_WORKSPACE}/pr-workspace" \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_CREDS}" \
+              fetch origin "${HEAD_SHA}"
+          git -C "${GITHUB_WORKSPACE}/pr-workspace" checkout --detach "${HEAD_SHA}"
+          git -C "${GITHUB_WORKSPACE}/pr-workspace" \
+            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_CREDS}" \
+            fetch origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+
+      - name: Download Stage 1 security evidence artifacts
+        if: ${{ inputs.evidence_artifact_pattern != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: ${{ inputs.evidence_artifact_pattern }}
+          path: ${{ runner.temp }}/evidence
+          merge-multiple: true
+
+      - name: Authenticate to Google Cloud (Keyless WIF)
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: ${{ inputs.wif_reviewer_provider }}
+          service_account: ${{ inputs.wif_reviewer_service_account }}
+          export_environment_variables: true
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: engine/reviewer/requirements.txt
+
+      - name: Install reviewer dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r engine/reviewer/requirements.txt
+
+      - name: Execute Staged Antigravity PR Code Review
+        env:
+          PYTHONPATH: ${{ github.workspace }}/engine
+          HEAD_SHA: ${{ steps.pr_ref.outputs.head_sha }}
+          BASE_REF: ${{ steps.pr_ref.outputs.base_ref }}
+          EVIDENCE_PATTERN: ${{ inputs.evidence_artifact_pattern }}
+        run: |
+          args=(
+            -m reviewer.cli review-pr
+            --repo "${GITHUB_REPOSITORY}"
+            --pr "${PR_NUMBER}"
+            --pr-workspace "${GITHUB_WORKSPACE}/pr-workspace"
+            --trusted-dir "${GITHUB_WORKSPACE}/trusted-repo"
+            --packs-dir "${GITHUB_WORKSPACE}/engine/criteria-packs"
+            --base-ref "${BASE_REF}"
+            --head-sha "${HEAD_SHA}"
+            --details-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            --output-json "${RUNNER_TEMP}/review_report.json"
+          )
+          if [[ -f "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}" ]]; then
+            args+=(--config "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}")
+          fi
+          if [[ -n "${EVIDENCE_PATTERN}" && -d "${RUNNER_TEMP}/evidence" ]]; then
+            args+=(--evidence-dir "${RUNNER_TEMP}/evidence")
+          fi
+          if [[ -n "${REVIEW_RISK_THRESHOLD}" ]]; then
+            args+=(--risk-threshold "${REVIEW_RISK_THRESHOLD}")
+          fi
+          if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
+            args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
+          fi
+          python "${args[@]}"
+
+      - name: Write Job Summary
+        if: always()
+        run: |
+          if [[ -f "${RUNNER_TEMP}/review_report.json" ]]; then
+            {
+              echo "### PR #${PR_NUMBER} Code Review Result"
+              echo '```json'
+              jq '.decision' "${RUNNER_TEMP}/review_report.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  sync-human-approval:
+    name: Sync Human Approval (Fast-Path)
+    needs: check-config
+    if: |
+      needs.check-config.outputs.app_configured == 'true' &&
+      github.event_name == 'pull_request_review' &&
+      github.event.review.state == 'approved' &&
+      (inputs.human_reviewer_login == '' || github.event.review.user.login == inputs.human_reviewer_login)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      HUMAN_REVIEWER_LOGIN: ${{ inputs.human_reviewer_login }}
+      REVIEWER_GH_APP_ID: ${{ inputs.reviewer_gh_app_id }}
+      REVIEWER_GH_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_GH_APP_PRIVATE_KEY }}
+      CONFIG_REL_PATH: ${{ inputs.config_path }}
+    steps:
+      - name: Checkout shared review engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+
+      - name: Checkout trusted default branch for config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted-repo
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Sync human approval to code-review-agent check
+        env:
+          PYTHONPATH: ${{ github.workspace }}/engine
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python -m pip install --disable-pip-version-check "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
+          args=(
+            -m reviewer.cli sync-human-approval
+            --repo "${GITHUB_REPOSITORY}"
+            --pr "${PR_NUMBER}"
+            --head-sha "${HEAD_SHA}"
+          )
+          if [[ -f "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}" ]]; then
+            args+=(--config "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}")
+          fi
+          if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
+            args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
+          fi
+          python "${args[@]}"
+
+  fast-track-merge:
+    name: Fast-Track Merge
+    needs: [check-config, review-pr, sync-human-approval]
+    permissions:
+      contents: read
+    if: |
+      !cancelled() &&
+      inputs.enable_fast_track_merge &&
+      needs.check-config.outputs.agent_configured == 'true' &&
+      needs.check-config.outputs.app_configured == 'true' &&
+      (
+        needs.review-pr.result == 'success' ||
+        needs.sync-human-approval.result == 'success' ||
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request != null &&
+          startsWith(github.event.comment.body, '/merge')
+        )
+      )
+    runs-on: ubuntu-latest
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+      HUMAN_REVIEWER_LOGIN: ${{ inputs.human_reviewer_login }}
+      REVIEWER_GH_APP_ID: ${{ inputs.reviewer_gh_app_id }}
+      AGENT_GH_APP_ID: ${{ inputs.agent_gh_app_id }}
+      AGENT_GH_APP_PRIVATE_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY }}
+      CONFIG_REL_PATH: ${{ inputs.config_path }}
+    steps:
+      - name: Checkout shared review engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+
+      - name: Checkout trusted default branch for config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted-repo
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Run zero-LLM fast-track squash-merge
+        env:
+          PYTHONPATH: ${{ github.workspace }}/engine
+        run: |
+          python -m pip install --disable-pip-version-check "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
+          args=(
+            -m reviewer.cli fast-track-merge
+            --repo "${GITHUB_REPOSITORY}"
+            --pr "${PR_NUMBER}"
+            --reviewer-app-id "${REVIEWER_GH_APP_ID}"
+            --output-json "${RUNNER_TEMP}/fast_track_merge.json"
+          )
+          if [[ -f "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}" ]]; then
+            args+=(--config "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}")
+          fi
+          if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
+            args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
+          fi
+          python "${args[@]}"
+          if [[ -f "${RUNNER_TEMP}/fast_track_merge.json" ]]; then
+            {
+              echo "### PR #${PR_NUMBER} Fast-Track Merge Result"
+              echo '```json'
+              cat "${RUNNER_TEMP}/fast_track_merge.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  cleanup-merged-pr:
+    name: Cleanup Merged PR Issue Labels
+    needs: check-config
+    permissions:
+      contents: read
+    if: |
+      inputs.enable_fast_track_merge &&
+      needs.check-config.outputs.agent_configured == 'true' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    env:
+      AGENT_GH_APP_ID: ${{ inputs.agent_gh_app_id }}
+      AGENT_GH_APP_PRIVATE_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY }}
+      CONFIG_REL_PATH: ${{ inputs.config_path }}
+    steps:
+      - name: Checkout shared review engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+
+      - name: Checkout trusted default branch for config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted-repo
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Remove lifecycle labels from closed linked issues
+        env:
+          PYTHONPATH: ${{ github.workspace }}/engine
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python -m pip install --disable-pip-version-check "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
+          args=(
+            -m reviewer.cli cleanup-merged-pr
+            --repo "${GITHUB_REPOSITORY}"
+            --pr "${PR_NUMBER}"
+          )
+          if [[ -f "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}" ]]; then
+            args+=(--config "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}")
+          fi
+          python "${args[@]}"

@@ -1,0 +1,15 @@
+criteria:
+  - id: INFRA-SCALEZERO-01
+    applies_to: ["infra/**", "deploy/**", "**/Dockerfile", "**/cloudbuild*.yaml", "**/cloudbuild*.yml", "**/service.yaml", "**/service.yml"]
+    exclude: []
+    category: architecture
+    default_severity: blocking
+    title: Preserve scale-to-zero Cloud Run defaults and least-privilege GCP IAM/WIF
+    check: >
+      Verify Cloud Run deployments preserve `--min-instances 0` (unless an
+      always-warm exception is documented), GCP authentication uses keyless
+      Workload Identity Federation or least-privilege service accounts, and
+      no broad owner/editor roles or raw credentials are provisioned.
+    why: >
+      Protects idle cloud spend and limits blast radius in CI/CD and runtime
+      service accounts.

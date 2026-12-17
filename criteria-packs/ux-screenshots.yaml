@@ -1,0 +1,14 @@
+criteria:
+  - id: UX-SCREENSHOT-01
+    applies_to: ["**/src/components/**/*.tsx", "**/src/components/**/*.jsx", "**/src/App.tsx", "**/src/App.jsx", "**/src/index.css", "**/src/styles/**"]
+    exclude: ["**/*.test.*", "**/*.spec.*"]
+    category: testing
+    default_severity: blocking
+    title: User-facing UX changes require Desktop + Mobile screenshots in PR body
+    check: >
+      When a PR modifies user-facing visual components, drawers, modals, or CSS
+      layout, confirm the PR description includes rendered screenshots for both
+      Desktop (1440x900) and Mobile (390x844) showing the changed UI states.
+    why: >
+      Prevents clipped mobile bottom sheets, overflow regressions, and broken
+      touch targets from slipping past headless builds.

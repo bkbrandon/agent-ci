@@ -1,0 +1,733 @@
+name: Reusable Staged Security CI
+
+on:
+  workflow_call:
+    inputs:
+      evidence_prefix:
+        description: 'Optional prefix for uploaded evidence artifact names'
+        type: string
+        required: false
+        default: ''
+      enable_gitleaks:
+        description: 'Run Gitleaks secret scan'
+        type: boolean
+        required: false
+        default: true
+      enable_semgrep:
+        description: 'Run Semgrep CE SAST scan'
+        type: boolean
+        required: false
+        default: true
+      semgrep_excludes:
+        description: 'Comma-separated paths/globs excluded from Semgrep'
+        type: string
+        required: false
+        default: 'node_modules,dist,build,.venv'
+      enable_osv:
+        description: 'Run OSV-Scanner dependency vulnerability scan'
+        type: boolean
+        required: false
+        default: true
+      osv_fail_on_vuln:
+        description: 'Fail the OSV job when vulnerabilities are detected'
+        type: boolean
+        required: false
+        default: false
+      enable_zizmor:
+        description: 'Run zizmor GitHub Actions workflow security audit'
+        type: boolean
+        required: false
+        default: true
+      go_dirs:
+        description: 'Comma-separated Go module directories for govulncheck + gosec (empty skips Go security)'
+        type: string
+        required: false
+        default: ''
+      go_version:
+        description: 'Go toolchain version for Go security checks'
+        type: string
+        required: false
+        default: '1.24'
+      enable_zero_pii:
+        description: 'Run standalone Zero-PII repository hygiene scan'
+        type: boolean
+        required: false
+        default: false
+      zero_pii_config:
+        description: 'Optional path to .zero-pii.json config inside target repo'
+        type: string
+        required: false
+        default: '.zero-pii.json'
+      zero_pii_enforcement:
+        description: 'blocking or advisory'
+        type: string
+        required: false
+        default: 'blocking'
+      engine_repo:
+        description: 'Shared platform repo hosting tools/zero-pii'
+        type: string
+        required: false
+        default: 'bkbrandon/agent-ci'
+      engine_ref:
+        description: 'Git ref of engine_repo to check out'
+        type: string
+        required: false
+        default: 'main'
+    secrets:
+      ZERO_PII_BLOCKED_DIGESTS:
+        description: 'Optional JSON map or key=label salted SHA-256 digests for Zero-PII'
+        required: false
+      ZERO_PII_SALT:
+        description: 'Optional token_hash_salt override for Zero-PII'
+        required: false
+
+permissions: {}
+
+jobs:
+  secrets:
+    name: Secrets (Gitleaks)
+    if: ${{ inputs.enable_gitleaks }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            -o "${RUNNER_TEMP}/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          printf '%s  %s\n' \
+            '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' \
+            "${RUNNER_TEMP}/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/gitleaks.tar.gz" -C "${RUNNER_TEMP}" gitleaks
+          chmod +x "${RUNNER_TEMP}/gitleaks"
+
+      - name: Scan for hardcoded secrets
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          sarif_path="${RUNNER_TEMP}/evidence/gitleaks.sarif"
+          meta_path="${RUNNER_TEMP}/evidence/gitleaks.meta.json"
+          args=(
+            git
+            --redact
+            --no-banner
+            --report-format=sarif
+            --report-path="${sarif_path}"
+          )
+          is_pr=false
+          if [[ "${EVENT_NAME}" == "pull_request" && -n "${BASE_SHA}" ]]; then
+            is_pr=true
+            args+=(--log-opts="${BASE_SHA}..HEAD")
+          fi
+
+          set +e
+          "${RUNNER_TEMP}/gitleaks" "${args[@]}"
+          status=$?
+          set -e
+
+          count=0
+          if [[ -s "${sarif_path}" ]]; then
+            count="$(jq '[.runs[]?.results[]?] | length' "${sarif_path}")"
+          fi
+
+          enforcement="advisory"
+          if [[ "${is_pr}" == "true" ]]; then
+            enforcement="blocking"
+          fi
+          scan_status="clean"
+          if [[ "${count}" -gt 0 ]]; then
+            scan_status="findings"
+          elif [[ "${status}" -ne 0 && "${status}" -ne 1 ]]; then
+            scan_status="error"
+          fi
+
+          jq -n \
+            --arg scanner "gitleaks" \
+            --arg status "${scan_status}" \
+            --arg enforcement "${enforcement}" \
+            --argjson findings_count "${count}" \
+            '{
+              scanner: $scanner,
+              status: $status,
+              enforcement: $enforcement,
+              findings_count: $findings_count,
+              sarif_file: "gitleaks.sarif",
+              redact_messages: true
+            }' > "${meta_path}"
+
+          {
+            echo "### Gitleaks Secret Scan"
+            echo "- Mode: \`$([[ "${is_pr}" == "true" ]] && echo "PR commits (${BASE_SHA}..HEAD)" || echo "Full repository history")\`"
+            echo "- Findings: **${count}**"
+            echo "- Enforcement: \`${enforcement}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [[ "${is_pr}" == "true" ]]; then
+            exit "${status}"
+          fi
+          if [[ "${status}" -ne 0 ]] && { [[ "${status}" -ne 1 ]] || [[ ! -s "${sarif_path}" ]]; }; then
+            exit "${status}"
+          fi
+
+      - name: Upload Gitleaks evidence artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}gitleaks
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  semgrep:
+    name: SAST (Semgrep CE)
+    if: ${{ inputs.enable_semgrep }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Semgrep CE
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir semgrep==1.189.0
+
+      - name: Run Semgrep SAST scan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SEMGREP_EXCLUDES: ${{ inputs.semgrep_excludes }}
+          SEMGREP_SEND_METRICS: 'off'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          sarif_path="${RUNNER_TEMP}/evidence/semgrep.sarif"
+          meta_path="${RUNNER_TEMP}/evidence/semgrep.meta.json"
+          args=(
+            scan
+            --config p/default
+            --metrics=off
+            --disable-version-check
+            --sarif
+            --sarif-output="${sarif_path}"
+          )
+          IFS=',' read -r -a exclude_arr <<<"${SEMGREP_EXCLUDES}"
+          for ex in "${exclude_arr[@]}"; do
+            ex_clean="$(echo "${ex}" | xargs)"
+            if [[ -n "${ex_clean}" ]]; then
+              args+=(--exclude "${ex_clean}")
+            fi
+          done
+
+          is_pr=false
+          if [[ "${EVENT_NAME}" == "pull_request" && -n "${BASE_SHA}" ]]; then
+            is_pr=true
+            args+=(--baseline-commit "${BASE_SHA}" --severity ERROR --error)
+          fi
+
+          set +e
+          semgrep "${args[@]}"
+          status=$?
+          set -e
+
+          count=0
+          if [[ -s "${sarif_path}" ]]; then
+            count="$(jq '[.runs[]?.results[]?] | length' "${sarif_path}")"
+          fi
+
+          enforcement="advisory"
+          if [[ "${is_pr}" == "true" ]]; then
+            enforcement="blocking"
+          fi
+          scan_status="clean"
+          if [[ "${count}" -gt 0 ]]; then
+            scan_status="findings"
+          elif [[ "${status}" -ne 0 ]]; then
+            scan_status="error"
+          fi
+
+          jq -n \
+            --arg scanner "semgrep" \
+            --arg status "${scan_status}" \
+            --arg enforcement "${enforcement}" \
+            --argjson findings_count "${count}" \
+            '{
+              scanner: $scanner,
+              status: $status,
+              enforcement: $enforcement,
+              findings_count: $findings_count,
+              sarif_file: "semgrep.sarif",
+              redact_messages: false
+            }' > "${meta_path}"
+
+          {
+            echo "### Semgrep CE SAST"
+            echo "- Mode: \`$([[ "${is_pr}" == "true" ]] && echo "Differential PR ERROR gate (baseline ${BASE_SHA})" || echo "Full repository scan")\`"
+            echo "- Findings: **${count}**"
+            echo "- Enforcement: \`${enforcement}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          exit "${status}"
+
+      - name: Upload Semgrep evidence artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}semgrep
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  dependencies:
+    name: Dependencies (OSV-Scanner)
+    if: ${{ inputs.enable_osv }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Save head SHA for PR comparison
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        id: pr_ctx
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+          git checkout -f "${BASE_SHA}"
+
+      - name: Run OSV-Scanner on base commit
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        id: scan_old
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output=_osv_old.json
+            --recursive
+            ./
+
+      - name: Stash old results and checkout PR head
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.pr_ctx.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -f _osv_old.json ]]; then
+            mv _osv_old.json "${RUNNER_TEMP}/_osv_old.json"
+          fi
+          git checkout -f "${HEAD_SHA}"
+
+      - name: Run OSV-Scanner on PR head
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        id: scan_new
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output=_osv_new.json
+            --recursive
+            ./
+
+      - name: Verify both PR OSV scans completed
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        id: pr_osv_ready
+        shell: bash
+        env:
+          OLD_OUTCOME: ${{ steps.scan_old.outcome }}
+          NEW_OUTCOME: ${{ steps.scan_new.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          status=0
+          if [[ "${OLD_OUTCOME}" == "failure" && ! -s "${RUNNER_TEMP}/_osv_old.json" ]]; then
+            echo "::error::OSV-Scanner failed on base commit without writing results."
+            status=1
+          fi
+          if [[ "${NEW_OUTCOME}" == "failure" && ! -s _osv_new.json ]]; then
+            echo "::error::OSV-Scanner failed on head commit without writing results."
+            status=1
+          fi
+          if [[ "${status}" -ne 0 ]]; then
+            jq -n '{scanner:"osv-scanner",status:"error",enforcement:"advisory",findings_count:0,error:"PR OSV scan incomplete"}' \
+              > "${RUNNER_TEMP}/evidence/osv-scanner.meta.json"
+            exit 1
+          fi
+          cp "${RUNNER_TEMP}/_osv_old.json" _osv_old.json
+
+      - name: Run OSV-Reporter differential SARIF
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        id: reporter
+        uses: google/osv-scanner-action/osv-reporter-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --output=_osv_results.sarif
+            --old=_osv_old.json
+            --new=_osv_new.json
+            --gh-annotations=false
+            --fail-on-vuln=${{ inputs.osv_fail_on_vuln }}
+
+      - name: Run full OSV-Scanner (non-PR)
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.sha != '') }}
+        id: scan_full
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=sarif
+            --output=_osv_results.sarif
+            --recursive
+            ./
+
+      - name: Normalize OSV evidence and enforce threshold
+        if: ${{ always() }}
+        shell: bash
+        env:
+          FAIL_ON_VULN: ${{ inputs.osv_fail_on_vuln }}
+          IS_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+          REPORTER_OUTCOME: ${{ steps.reporter.outcome }}
+          FULL_OUTCOME: ${{ steps.scan_full.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          sarif_path="${RUNNER_TEMP}/evidence/osv-scanner.sarif"
+          meta_path="${RUNNER_TEMP}/evidence/osv-scanner.meta.json"
+
+          if [[ -f _osv_results.sarif ]]; then
+            mv _osv_results.sarif "${sarif_path}"
+          fi
+          rm -f _osv_old.json _osv_new.json "${RUNNER_TEMP}/_osv_old.json"
+
+          count=0
+          if [[ -s "${sarif_path}" ]]; then
+            count="$(jq '[.runs[]?.results[]?] | length' "${sarif_path}")"
+          fi
+
+          enforcement="advisory"
+          if [[ "${FAIL_ON_VULN}" == "true" ]]; then
+            enforcement="blocking"
+          fi
+          status="clean"
+          if [[ "${count}" -gt 0 ]]; then
+            status="findings"
+          elif [[ ! -s "${sarif_path}" ]]; then
+            status="error"
+          fi
+
+          jq -n \
+            --arg scanner "osv-scanner" \
+            --arg status "${status}" \
+            --arg enforcement "${enforcement}" \
+            --argjson findings_count "${count}" \
+            --arg sarif_file "$([[ -s "${sarif_path}" ]] && echo "osv-scanner.sarif" || echo "")" \
+            '{
+              scanner: $scanner,
+              status: $status,
+              enforcement: $enforcement,
+              findings_count: $findings_count,
+              sarif_file: $sarif_file,
+              redact_messages: false
+            }' > "${meta_path}"
+
+          {
+            echo "### Dependency Vulnerabilities (OSV-Scanner)"
+            echo "- Mode: \`$([[ "${IS_PR}" == "true" ]] && echo "PR differential" || echo "Full repository scan")\`"
+            echo "- Findings: **${count}**"
+            echo "- Enforcement: \`${enforcement}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [[ "${status}" == "error" ]]; then
+            exit 1
+          fi
+          if [[ "${FAIL_ON_VULN}" == "true" ]] && [[ "${count}" -gt 0 || "${REPORTER_OUTCOME}" == "failure" || "${FULL_OUTCOME}" == "failure" ]]; then
+            exit 1
+          fi
+
+      - name: Upload OSV-Scanner evidence artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}osv
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  workflow-security:
+    name: Workflows (zizmor)
+    if: ${{ inputs.enable_zizmor }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit all workflows (strict)
+        id: zizmor
+        continue-on-error: true
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: '1.33.1'
+          advanced-security: false
+          annotations: true
+          online-audits: false
+          strict-collection: true
+          inputs: '.'
+
+      - name: Emit zizmor evidence metadata
+        if: always()
+        shell: bash
+        env:
+          ZIZMOR_OUTCOME: ${{ steps.zizmor.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          status="clean"
+          count=0
+          summary="zizmor strict workflow audit passed."
+          if [[ "${ZIZMOR_OUTCOME}" == "failure" ]]; then
+            status="findings"
+            count=1
+            summary="zizmor strict workflow audit reported security findings."
+          fi
+          jq -n \
+            --arg scanner "zizmor" \
+            --arg status "${status}" \
+            --argjson findings_count "${count}" \
+            --arg summary "${summary}" \
+            '{
+              scanner: $scanner,
+              status: $status,
+              enforcement: "blocking",
+              findings_count: $findings_count,
+              summary: $summary
+            }' > "${RUNNER_TEMP}/evidence/zizmor.meta.json"
+
+      - name: Upload zizmor evidence artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}zizmor
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Enforce zizmor result
+        if: ${{ steps.zizmor.outcome == 'failure' }}
+        shell: bash
+        run: exit 1
+
+  go-security:
+    name: Go Security (govulncheck & gosec)
+    if: ${{ inputs.go_dirs != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ inputs.go_version }}
+          cache: false
+
+      - name: Install govulncheck & gosec
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            -o "${RUNNER_TEMP}/gosec.tar.gz" \
+            "https://github.com/securego/gosec/releases/download/v2.30.0/gosec_2.30.0_linux_amd64.tar.gz"
+          printf '%s  %s\n' \
+            '3fcce2c4e802ff4169217874602a7df355e9a37bcb6ffaa34b08f3d5f336cdfb' \
+            "${RUNNER_TEMP}/gosec.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/gosec.tar.gz" -C "${RUNNER_TEMP}" gosec
+          chmod +x "${RUNNER_TEMP}/gosec"
+
+      - name: Run govulncheck & gosec across configured Go directories
+        shell: bash
+        env:
+          GO_DIRS: ${{ inputs.go_dirs }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          govulncheck_bin="$(go env GOPATH)/bin/govulncheck"
+
+          IFS=',' read -r -a dirs_arr <<<"${GO_DIRS}"
+          idx=0
+          for raw_dir in "${dirs_arr[@]}"; do
+            dir="$(echo "${raw_dir}" | xargs)"
+            if [[ -z "${dir}" ]]; then
+              continue
+            fi
+            idx=$((idx + 1))
+            prefix="${dir#./}"
+            prefix="${prefix%/}"
+            if [[ "${prefix}" == "." ]]; then
+              prefix=""
+            fi
+
+            report_path="${RUNNER_TEMP}/govulncheck_${idx}.txt"
+            set +e
+            (cd "${dir}" && "${govulncheck_bin}" ./...) 2>&1 | tee "${report_path}"
+            vuln_status=${PIPESTATUS[0]}
+            set -e
+
+            if [[ "${vuln_status}" -ne 0 && "${vuln_status}" -ne 3 ]]; then
+              echo "::error::govulncheck failed in ${dir} with exit code ${vuln_status}"
+              exit "${vuln_status}"
+            fi
+
+            sarif_name="gosec_${idx}.sarif"
+            sarif_path="${RUNNER_TEMP}/evidence/${sarif_name}"
+            (cd "${dir}" && "${RUNNER_TEMP}/gosec" -no-fail -fmt=sarif -out="${sarif_path}" -stdout -verbose=text ./...)
+            gosec_count="$(jq '[.runs[]?.results[]?] | length' "${sarif_path}")"
+
+            gosec_status="clean"
+            if [[ "${gosec_count}" -gt 0 ]]; then
+              gosec_status="findings"
+            fi
+            jq -n \
+              --arg scanner "gosec" \
+              --arg status "${gosec_status}" \
+              --argjson findings_count "${gosec_count}" \
+              --arg sarif_file "${sarif_name}" \
+              --arg path_prefix "${prefix}" \
+              '{
+                scanner: $scanner,
+                status: $status,
+                enforcement: "advisory",
+                findings_count: $findings_count,
+                sarif_file: $sarif_file,
+                path_prefix: $path_prefix,
+                redact_messages: false
+              }' > "${RUNNER_TEMP}/evidence/gosec_${idx}.meta.json"
+
+            vuln_summary="Clean (0 reachable vulnerabilities in ${dir})"
+            vuln_findings=0
+            vuln_enf="advisory"
+            vuln_state="clean"
+            if [[ "${vuln_status}" -eq 3 ]]; then
+              vuln_summary="Reachable vulnerabilities found in ${dir} (govulncheck exit 3)"
+              vuln_findings=1
+              vuln_enf="blocking"
+              vuln_state="findings"
+            fi
+            jq -n \
+              --arg scanner "govulncheck" \
+              --arg status "${vuln_state}" \
+              --arg enforcement "${vuln_enf}" \
+              --argjson findings_count "${vuln_findings}" \
+              --arg summary "${vuln_summary}" \
+              '{
+                scanner: $scanner,
+                status: $status,
+                enforcement: $enforcement,
+                findings_count: $findings_count,
+                summary: $summary
+              }' > "${RUNNER_TEMP}/evidence/govulncheck_${idx}.meta.json"
+
+            {
+              echo "### Go Security (\`${dir}\`)"
+              echo "- \`govulncheck\`: **${vuln_summary}**"
+              echo "- \`gosec\`: **${gosec_count}** findings (advisory)"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+      - name: Upload Go security evidence artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}go
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  zero-pii:
+    name: Zero-PII Hygiene Scan
+    if: ${{ inputs.enable_zero_pii }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+
+      - name: Run Zero-PII Scanner
+        id: zero_pii
+        continue-on-error: true
+        uses: $/actions/zero-pii
+        with:
+          root: target
+          config: target/${{ inputs.zero_pii_config }}
+          enforcement: ${{ inputs.zero_pii_enforcement }}
+          sarif-out: ${{ runner.temp }}/evidence/zero-pii.sarif
+          meta-out: ${{ runner.temp }}/evidence/zero-pii.meta.json
+          go-version: ${{ inputs.go_version }}
+          scanner-dir: engine/tools/zero-pii
+          blocked-digests: ${{ secrets.ZERO_PII_BLOCKED_DIGESTS }}
+          token-salt: ${{ secrets.ZERO_PII_SALT }}
+
+      - name: Upload Zero-PII evidence artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}zero-pii
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Enforce Zero-PII gate
+        if: ${{ steps.zero_pii.outcome == 'failure' }}
+        shell: bash
+        run: exit 1

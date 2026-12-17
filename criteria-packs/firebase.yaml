@@ -1,0 +1,31 @@
+criteria:
+  - id: FB-RULES-01
+    applies_to: ["**/firestore.rules", "**/firestore.indexes.json", "**/firebase.json"]
+    exclude: []
+    category: security_privacy
+    default_severity: blocking
+    title: Enforce explicit authz claims, bounded fields, and zero email literals in Firestore rules
+    check: >
+      `firestore.rules` must enforce explicit authentication and user/role
+      authorization (`request.auth != null` and UID/custom-claim checks), apply
+      bounded field/schema validation on client-writable documents, deny
+      server-only collections, contain zero email literals, and keep
+      `firestore.indexes.json` aligned with queries.
+    why: >
+      Misconfigured security rules or hardcoded personal email allowlists expose
+      user data publicly or leak PII into source control.
+
+  - id: FB-OFFLINE-01
+    applies_to: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    exclude: ["**/*.test.*", "**/*.spec.*"]
+    category: correctness
+    default_severity: blocking
+    title: Strip undefined fields before Firestore writes and handle offline state safely
+    check: >
+      Ensure Firestore writes strip `undefined` keys recursively before sending
+      payloads, handle Firestore Timestamp vs ISO string normalization cleanly,
+      never deadlock UI transitions waiting on server ack while offline, and
+      clear sensitive client caches on sign-out.
+    why: >
+      Firestore rejects `undefined` properties at runtime and offline/flaky
+      connections can otherwise drop edits or leak cached session state.

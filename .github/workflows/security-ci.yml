@@ -1,0 +1,29 @@
+name: Security CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 11 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  security:
+    permissions:
+      contents: read
+    uses: $/.github/workflows/reusable-security-ci.yml
+    with:
+      evidence_prefix: 'agent-ci'
+      go_dirs: 'tools/zero-pii'
+      go_version: '1.24'
+      enable_zero_pii: true
+      zero_pii_enforcement: 'blocking'
+      engine_repo: ${{ github.repository }}
+      engine_ref: ${{ github.sha }}

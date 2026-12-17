@@ -1,0 +1,8 @@
+# Require human code owner review on security, review engine, criteria, and automation boundaries.
+/.github/ @bkbrandon
+/reviewer/ @bkbrandon
+/criteria-packs/ @bkbrandon
+/tools/zero-pii/ @bkbrandon
+/actions/ @bkbrandon
+/scripts/ @bkbrandon
+/AGENTS.md @bkbrandon

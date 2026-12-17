@@ -1,0 +1,50 @@
+# Example thin caller workflow combining Stage 1 Security CI and Stage 2/3 AI PR Review.
+# Copy to .github/workflows/pr-pipeline.yml and pin `@main` to a vetted commit SHA.
+name: PR Security & Review Pipeline
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  pull_request_review:
+    types: [submitted]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: pr-pipeline-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed' && !github.event.pull_request.draft
+    permissions:
+      contents: read
+    uses: bkbrandon/agent-ci/.github/workflows/reusable-security-ci.yml@main
+    with:
+      enable_gitleaks: true
+      enable_semgrep: true
+      enable_osv: true
+      enable_zizmor: true
+      # go_dirs: 'api'
+      # enable_zero_pii: true
+    secrets: inherit
+
+  review:
+    needs: [security]
+    if: always() && !cancelled()
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    uses: bkbrandon/agent-ci/.github/workflows/reusable-pr-review.yml@main
+    with:
+      evidence_artifact_pattern: 'security-evidence-*'
+      gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+      wif_reviewer_provider: ${{ vars.WIF_REVIEWER_PROVIDER }}
+      wif_reviewer_service_account: ${{ vars.WIF_REVIEWER_SERVICE_ACCOUNT }}
+      reviewer_gh_app_id: ${{ vars.REVIEWER_GH_APP_ID }}
+      agent_gh_app_id: ${{ vars.AGENT_GH_APP_ID }}
+    secrets: inherit

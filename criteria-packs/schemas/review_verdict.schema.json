@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PRReviewVerdict",
+  "description": "Structured PR review verdict returned by the Antigravity PR Code Review Agent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "summary_bluf",
+    "criteria_checked",
+    "test_assessment",
+    "risk_assessment",
+    "findings"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["APPROVE", "REQUEST_CHANGES"]
+    },
+    "summary_bluf": {
+      "type": "string",
+      "minLength": 10
+    },
+    "criteria_checked": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "test_assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adequate", "summary", "missing_cases"],
+      "properties": {
+        "adequate": { "type": "boolean" },
+        "summary": { "type": "string" },
+        "missing_cases": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "risk_assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "level", "requires_human_review", "rationale", "factors"],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "level": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "requires_human_review": { "type": "boolean" },
+        "rationale": { "type": "string" },
+        "factors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "criterion_id",
+          "severity",
+          "category",
+          "path",
+          "line",
+          "title",
+          "body"
+        ],
+        "properties": {
+          "criterion_id": { "type": "string" },
+          "severity": {
+            "type": "string",
+            "enum": ["blocking", "suggestion", "nit"]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "correctness",
+              "testing",
+              "readability",
+              "security_privacy",
+              "architecture"
+            ]
+          },
+          "path": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "start_line": { "type": ["integer", "null"], "minimum": 1 },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "suggested_code": { "type": ["string", "null"] },
+          "thread_id": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

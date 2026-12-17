@@ -1,0 +1,28 @@
+criteria:
+  - id: TS-STRICT-01
+    applies_to: ["**/*.ts", "**/*.tsx"]
+    exclude: ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/*.d.ts"]
+    category: correctness
+    default_severity: suggestion
+    title: Preserve strict TypeScript contracts without unsafe any escapes
+    check: >
+      Avoid introducing `any` or unchecked `as Foo` casts across API responses,
+      external payloads, and component props; validate external JSON shapes and
+      narrow union types explicitly (including nullable arrays/fields).
+    why: >
+      Unsafe casts hide runtime `undefined` or `null` property crashes that
+      `tsc --noEmit` cannot catch.
+
+  - id: REACT-HOOKS-01
+    applies_to: ["**/*.ts", "**/*.tsx"]
+    exclude: ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx"]
+    category: readability
+    default_severity: blocking
+    title: Safe React hooks, effect cleanup, and stale-closure prevention
+    check: >
+      Check `useEffect` dependency arrays, timer/listener/AbortController cleanup
+      on unmount, async race guards when props or auth identity change mid-flight,
+      and avoid redundant state-mirroring effects where derived values suffice.
+    why: >
+      Missing cleanup or stale closures cause leaked timers, cross-session state
+      bleed, and race conditions during async UI flows.

@@ -1,0 +1,57 @@
+criteria:
+  - id: GO-CTX-01
+    applies_to: ["**/*.go"]
+    exclude: ["**/*_test.go"]
+    category: correctness
+    default_severity: blocking
+    title: Propagate caller context.Context and bound external I/O
+    check: >
+      All outbound database, storage, HTTP, and subprocess calls inside request
+      handlers or services must propagate the caller's context.Context (never
+      context.Background() on request paths) and bound request/response bodies
+      with http.MaxBytesReader or io.LimitReader.
+    why: >
+      Prevents leaked goroutines, unbounded memory exhaustion on malformed
+      inputs, and hung requests outliving client cancellation.
+
+  - id: GO-ERR-01
+    applies_to: ["**/*.go"]
+    exclude: ["**/*_test.go"]
+    category: correctness
+    default_severity: blocking
+    title: Explicit error wrapping and sanitized HTTP 4xx/5xx responses
+    check: >
+      Never silently discard returned errors (`_ = ...` on stateful I/O or writes).
+      Wrap internal errors with `%w`, log operational context safely without
+      sensitive payloads, and return sanitized error messages on HTTP 4xx/5xx.
+    why: >
+      Swallowed errors corrupt sync/persistence state silently, while raw
+      upstream error bodies can leak internal project IDs, tokens, or PII.
+
+  - id: GO-RACE-01
+    applies_to: ["**/*.go"]
+    exclude: []
+    category: correctness
+    default_severity: blocking
+    title: Concurrency, mutex, and goroutine lifecycle safety
+    check: >
+      Verify shared maps/slices accessed across goroutines are guarded by mutexes
+      or channels, response bodies/files are closed via defer on all paths, and
+      background goroutines cannot panic unrecovered or outlive shutdown cleanly.
+    why: >
+      Go `go test -race` catches executed races, but unexercised paths or HTTP
+      handler concurrency bugs can still panic or corrupt data in production.
+
+  - id: GO-TEST-01
+    applies_to: ["**/*.go"]
+    exclude: ["**/*_test.go", "**/cmd/**"]
+    category: testing
+    default_severity: blocking
+    title: Table-driven deterministic Go unit tests for new handlers and domain logic
+    check: >
+      Ensure new or changed packages include table-driven `*_test.go` subtests
+      using `httptest` or interface fakes (zero live cloud or external network
+      dependencies).
+    why: >
+      Keeps `go test -race ./...` fast, hermetically reproducible in CI, and
+      resilient against edge-case regressions.

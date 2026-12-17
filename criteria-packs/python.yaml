@@ -1,0 +1,42 @@
+criteria:
+  - id: PY-ERR-01
+    applies_to: ["**/*.py"]
+    exclude: ["**/tests/**", "**/test_*.py", "**/*_test.py"]
+    category: correctness
+    default_severity: blocking
+    title: Explicit exception handling and bounded I/O timeouts
+    check: >
+      Avoid bare `except:` or swallowing stateful failures without logging or
+      surfacing an explicit error state. Set explicit timeouts on HTTP requests
+      and subprocess calls, and validate external inputs explicitly.
+    why: >
+      Silent exception catching hides data corruption and auth failures, while
+      unbounded network calls can hang CI workers or services indefinitely.
+
+  - id: PY-SEC-01
+    applies_to: ["**/*.py"]
+    exclude: []
+    category: security_privacy
+    default_severity: blocking
+    title: Safe subprocess execution, path canonicalization, and deserialization
+    check: >
+      Never invoke `subprocess` with `shell=True` on untrusted strings, avoid
+      unsafe deserialization (`pickle`, `yaml.load` instead of `yaml.safe_load`),
+      and validate/canonicalize file paths before filesystem reads or writes.
+    why: >
+      Prevents command injection, arbitrary code execution, and directory
+      traversal vulnerabilities when processing PR or user-supplied metadata.
+
+  - id: PY-TEST-01
+    applies_to: ["**/*.py"]
+    exclude: ["**/tests/**", "**/test_*.py", "**/*_test.py"]
+    category: testing
+    default_severity: blocking
+    title: Deterministic pytest unit coverage with fake clients and boundary cases
+    check: >
+      Non-trivial Python modules must include deterministic pytest suites using
+      dependency injection, mocks, or temporary directories (zero live API calls)
+      covering error paths and boundary inputs.
+    why: >
+      Ensures CI catches state-machine regressions and schema drift cleanly
+      without requiring external network access or credentials.

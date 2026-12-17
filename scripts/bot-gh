@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""GitHub App [bot] wrapper for gh CLI and git HTTPS credential helper.
+
+Mints and caches short-lived (1-hour) GitHub App installation access tokens
+using AGENT_GH_APP_PRIVATE_KEY and AGENT_GH_APP_ID from the environment.
+Target repository is resolved from:
+  1. Explicit --repo / -R flag on CLI
+  2. AGENT_GH_REPO environment variable
+  3. `git remote get-url origin` in the current repository
+
+Tokens are cached per (uid, app_id, owner/repo) in /tmp with mode 0600 and
+never printed except to git's credential helper stdout on `git-credential get`.
+"""
+
+import base64
+from datetime import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+REFRESH_MARGIN_SECONDS = 600  # Refresh when <10 minutes remain
+_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def _parse_github_remote(url: str) -> str | None:
+    s = url.strip()
+    patterns = [
+        r"^https?://(?:[^@/]+@)?github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$",
+        r"^ssh://(?:[^@/]+@)?github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$",
+        r"^git@github\.com:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$",
+    ]
+    for pat in patterns:
+        m = re.match(pat, s)
+        if m:
+            slug = m.group(1)
+            if _REPO_RE.match(slug):
+                return slug
+    return None
+
+
+def _git_origin_repo(cwd: str | None = None) -> str | None:
+    cmd = ["git"]
+    if cwd:
+        cmd.extend(["-C", cwd])
+    cmd.extend(["remote", "get-url", "origin"])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    if proc.returncode != 0:
+        return None
+    return _parse_github_remote(proc.stdout)
+
+
+def _extract_repo_flag(argv: list[str]) -> str | None:
+    for idx, arg in enumerate(argv):
+        if arg in ("-R", "--repo") and idx + 1 < len(argv):
+            val = argv[idx + 1].strip()
+            if _REPO_RE.match(val):
+                return val
+        elif arg.startswith("--repo="):
+            val = arg.split("=", 1)[1].strip()
+            if _REPO_RE.match(val):
+                return val
+        elif arg.startswith("-R") and len(arg) > 2:
+            val = arg[2:].strip()
+            if _REPO_RE.match(val):
+                return val
+    return None
+
+
+def _resolve_repo(explicit_repo: str | None = None, cwd: str | None = None) -> str:
+    candidates = [
+        explicit_repo,
+        os.environ.get("AGENT_GH_REPO", "").strip(),
+        _git_origin_repo(cwd),
+    ]
+    for cand in candidates:
+        if cand and _REPO_RE.match(cand.strip()):
+            return cand.strip()
+    raise RuntimeError(
+        "Unable to resolve target owner/repo. Pass -R/--repo, set AGENT_GH_REPO, "
+        "or run inside a git clone whose origin points to github.com."
+    )
+
+
+def _cache_path(app_id: str, repo: str) -> str:
+    safe_app = re.sub(r"[^A-Za-z0-9._-]", "_", app_id)
+    safe_repo = re.sub(r"[^A-Za-z0-9._-]", "_", repo.replace("/", "__"))
+    return f"/tmp/.agy_gh_bot_cache_{os.getuid()}_{safe_app}_{safe_repo}.json"
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _normalize_pem(raw: str) -> str:
+    s = raw.strip()
+    if "\\n" in s and "-----BEGIN" in s:
+        s = s.replace("\\n", "\n")
+    if "-----BEGIN" not in s:
+        try:
+            decoded = base64.b64decode(s).decode("utf-8").strip()
+            if "-----BEGIN" in decoded:
+                s = decoded
+        except Exception as exc:
+            raise RuntimeError(
+                "AGENT_GH_APP_PRIVATE_KEY is neither PEM nor base64-encoded PEM"
+            ) from exc
+
+    m = re.match(
+        r"(-----BEGIN [A-Z0-9 ]+-----)\s*(.+?)\s*(-----END [A-Z0-9 ]+-----)",
+        s,
+        re.DOTALL,
+    )
+    if not m:
+        raise RuntimeError("Invalid PEM format in AGENT_GH_APP_PRIVATE_KEY")
+    header, body, footer = m.groups()
+    clean_body = re.sub(r"\s+", "", body)
+    wrapped = "\n".join(clean_body[i : i + 64] for i in range(0, len(clean_body), 64))
+    return f"{header}\n{wrapped}\n{footer}\n"
+
+
+def _sign_app_jwt(app_id: str, pem: str) -> str:
+    now = int(time.time())
+    header = _b64url(
+        json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode()
+    )
+    payload = _b64url(
+        json.dumps(
+            {"iat": now - 60, "exp": now + 540, "iss": str(app_id)},
+            separators=(",", ":"),
+        ).encode()
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+
+    fd, key_path = tempfile.mkstemp(prefix=".agy_pem_", text=True)
+    try:
+        os.chmod(key_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(pem)
+        proc = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", key_path],
+            input=signing_input,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"openssl JWT signing failed (exit {proc.returncode})")
+        sig = _b64url(proc.stdout)
+        return f"{header}.{payload}.{sig}"
+    finally:
+        try:
+            os.remove(key_path)
+        except OSError:
+            pass
+
+
+def _gh_api(method: str, path: str, bearer: str, body: dict | None = None) -> dict | list:
+    url = f"https://api.github.com{path}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("Authorization", f"Bearer {bearer}")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    req.add_header("User-Agent", "agent-ci-bot-gh/1.0")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"GitHub API {method} {path} failed ({e.code}): {err_body}") from e
+
+
+def _parse_iso_epoch(iso_str: str) -> int:
+    if iso_str.endswith("Z"):
+        iso_str = iso_str[:-1] + "+00:00"
+    return int(datetime.fromisoformat(iso_str).timestamp())
+
+
+def _load_or_mint(repo: str) -> dict:
+    app_id = os.environ.get("AGENT_GH_APP_ID", "").strip()
+    if not app_id:
+        raise RuntimeError("AGENT_GH_APP_ID environment variable is not set")
+
+    cache_path = _cache_path(app_id, repo)
+    now = int(time.time())
+
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if (
+                cached.get("app_id") == app_id
+                and cached.get("repo") == repo
+                and cached.get("token")
+                and int(cached.get("expires_at_epoch", 0)) - now > REFRESH_MARGIN_SECONDS
+            ):
+                cached["cache_path"] = cache_path
+                return cached
+        except Exception:
+            pass
+
+    raw_key = os.environ.get("AGENT_GH_APP_PRIVATE_KEY", "")
+    if not raw_key:
+        raise RuntimeError("AGENT_GH_APP_PRIVATE_KEY environment variable is not set")
+
+    pem = _normalize_pem(raw_key)
+    jwt_token = _sign_app_jwt(app_id, pem)
+
+    app_info = _gh_api("GET", "/app", jwt_token)
+    assert isinstance(app_info, dict)
+    slug = app_info["slug"]
+
+    inst = _gh_api("GET", f"/repos/{repo}/installation", jwt_token)
+    assert isinstance(inst, dict)
+    installation_id = inst["id"]
+
+    tok_resp = _gh_api(
+        "POST", f"/app/installations/{installation_id}/access_tokens", jwt_token, {}
+    )
+    assert isinstance(tok_resp, dict)
+    token = tok_resp["token"]
+    expires_at = tok_resp["expires_at"]
+    expires_at_epoch = _parse_iso_epoch(expires_at)
+
+    bot_login = f"{slug}[bot]"
+    encoded_login = urllib.parse.quote(bot_login, safe="")
+    user_info = _gh_api("GET", f"/users/{encoded_login}", token)
+    assert isinstance(user_info, dict)
+    bot_user_id = user_info["id"]
+
+    git_name = bot_login
+    git_email = f"{bot_user_id}+{bot_login}@users.noreply.github.com"
+
+    entry = {
+        "app_id": app_id,
+        "repo": repo,
+        "slug": slug,
+        "installation_id": installation_id,
+        "bot_login": bot_login,
+        "bot_user_id": bot_user_id,
+        "git_name": git_name,
+        "git_email": git_email,
+        "token": token,
+        "expires_at": expires_at,
+        "expires_at_epoch": expires_at_epoch,
+        "cache_path": cache_path,
+    }
+
+    fd, tmp_cache = tempfile.mkstemp(prefix=".agy_gh_bot_cache_", dir="/tmp")
+    try:
+        os.chmod(tmp_cache, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(entry, f)
+        os.replace(tmp_cache, cache_path)
+    finally:
+        if os.path.exists(tmp_cache):
+            try:
+                os.remove(tmp_cache)
+            except OSError:
+                pass
+
+    return entry
+
+
+def _handle_git_credential(action: str, explicit_repo: str | None) -> int:
+    stdin_lines = sys.stdin.read().splitlines()
+    attrs = {}
+    for line in stdin_lines:
+        if "=" in line:
+            k, v = line.split("=", 1)
+            attrs[k.strip()] = v.strip()
+    if action != "get":
+        return 0
+    if attrs.get("host") and attrs.get("host") != "github.com":
+        return 0
+
+    path_repo = None
+    if attrs.get("path"):
+        cleaned = attrs["path"].strip().lstrip("/")
+        if cleaned.endswith(".git"):
+            cleaned = cleaned[:-4]
+        if _REPO_RE.match(cleaned):
+            path_repo = cleaned
+
+    repo = _resolve_repo(explicit_repo or path_repo)
+    entry = _load_or_mint(repo)
+    sys.stdout.write(
+        "protocol=https\n"
+        "host=github.com\n"
+        "username=x-access-token\n"
+        f"password={entry['token']}\n\n"
+    )
+    sys.stdout.flush()
+    return 0
+
+
+def _configure_git_scope(
+    git_prefix: list[str], scope_flag: str, helper_cmd: str, git_name: str, git_email: str
+) -> None:
+    subprocess.run(["git", *git_prefix, "config", scope_flag, "user.name", git_name], check=True)
+    subprocess.run(["git", *git_prefix, "config", scope_flag, "user.email", git_email], check=True)
+    subprocess.run(
+        ["git", *git_prefix, "config", scope_flag, "--replace-all", "credential.https://github.com.helper", ""],
+        check=True,
+    )
+    subprocess.run(
+        ["git", *git_prefix, "config", scope_flag, "--add", "credential.https://github.com.helper", helper_cmd],
+        check=True,
+    )
+
+
+def _handle_setup_git(args: list[str], explicit_repo: str | None) -> int:
+    self_path = os.path.abspath(__file__)
+    target_dirs = [d for d in args if d]
+    if not target_dirs:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            target_dirs = [proc.stdout.strip()]
+
+    first_repo = _resolve_repo(explicit_repo, target_dirs[0] if target_dirs else None)
+    first_entry = _load_or_mint(first_repo)
+
+    global_helper = f"!'{self_path}' git-credential"
+    _configure_git_scope([], "--global", global_helper, first_entry["git_name"], first_entry["git_email"])
+
+    configured_locals: list[dict[str, str]] = []
+    for repo_dir in target_dirs:
+        repo_slug = _resolve_repo(explicit_repo, repo_dir)
+        entry = first_entry if repo_slug == first_repo else _load_or_mint(repo_slug)
+        local_helper = f"!'{self_path}' --repo {repo_slug} git-credential"
+        _configure_git_scope(
+            ["-C", repo_dir], "--local", local_helper, entry["git_name"], entry["git_email"]
+        )
+        configured_locals.append({"dir": os.path.abspath(repo_dir), "repo": repo_slug})
+
+    print(
+        json.dumps(
+            {
+                "configured": True,
+                "bot_login": first_entry["bot_login"],
+                "git_name": first_entry["git_name"],
+                "git_email": first_entry["git_email"],
+                "global_helper": global_helper,
+                "local_repos": configured_locals,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _strip_repo_flags(argv: list[str]) -> tuple[str | None, list[str]]:
+    explicit_repo: str | None = None
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-R", "--repo") and i + 1 < len(argv):
+            explicit_repo = argv[i + 1].strip()
+            i += 2
+            continue
+        if arg.startswith("--repo="):
+            explicit_repo = arg.split("=", 1)[1].strip()
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return explicit_repo, rest
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if not argv or (argv[0] in ("-h", "--help") and len(argv) == 1):
+        print(
+            "Usage: bot-gh [--repo owner/repo] <gh-subcommand...> | whoami | setup-git [repo_dir...] | git-credential <get|store|erase>"
+        )
+        return 0
+
+    explicit_for_internal, remaining = _strip_repo_flags(argv)
+    if remaining and remaining[0] == "git-credential":
+        action = remaining[1] if len(remaining) > 1 else "get"
+        return _handle_git_credential(action, explicit_for_internal)
+
+    if remaining and remaining[0] == "whoami":
+        repo = _resolve_repo(explicit_for_internal)
+        entry = _load_or_mint(repo)
+        safe = {k: v for k, v in entry.items() if k != "token"}
+        print(json.dumps(safe, indent=2))
+        return 0
+
+    if remaining and remaining[0] == "setup-git":
+        return _handle_setup_git(remaining[1:], explicit_for_internal)
+
+    explicit_repo = _extract_repo_flag(argv)
+    repo = _resolve_repo(explicit_repo)
+    entry = _load_or_mint(repo)
+    env = os.environ.copy()
+    env["GH_TOKEN"] = entry["token"]
+    env.pop("GITHUB_TOKEN", None)
+    os.execvpe("gh", ["gh", *argv], env)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as err:
+        sys.stderr.write(f"bot-gh error: {err}\n")
+        raise SystemExit(1)

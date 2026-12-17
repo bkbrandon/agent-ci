@@ -1,0 +1,34 @@
+{
+  "token_hash_salt": "zero-pii:v1:",
+  "allowed_email_domains": [
+    "example.com",
+    "example.org",
+    "example.net",
+    "users.noreply.github.com",
+    "placeholder.invalid"
+  ],
+  "allowed_emails": [],
+  "zero_email_paths": [],
+  "forbidden_patterns": [],
+  "blocked_token_digests": {},
+  "skip_paths": [
+    ".git/",
+    "node_modules/",
+    "dist/",
+    "build/",
+    ".venv/",
+    "coverage/"
+  ],
+  "skip_extensions": [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".woff",
+    ".woff2",
+    ".pdf",
+    ".lock"
+  ]
+}

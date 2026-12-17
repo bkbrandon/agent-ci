@@ -1,0 +1,24 @@
+# Example thin caller workflow for periodic Criteria Harvesting.
+# Copy to .github/workflows/harvest-review-criteria.yml and pin `@main` to a commit SHA.
+name: Harvest PR Review Criteria
+
+on:
+  schedule:
+    - cron: '19 10 * * 0'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  harvest:
+    permissions:
+      contents: read
+      id-token: write
+    uses: bkbrandon/agent-ci/.github/workflows/reusable-harvest-criteria.yml@main
+    with:
+      gcp_project_id: ${{ vars.GCP_PROJECT_ID }}
+      wif_reviewer_provider: ${{ vars.WIF_REVIEWER_PROVIDER }}
+      wif_reviewer_service_account: ${{ vars.WIF_REVIEWER_SERVICE_ACCOUNT }}
+      reviewer_gh_app_id: ${{ vars.REVIEWER_GH_APP_ID }}
+      agent_gh_app_id: ${{ vars.AGENT_GH_APP_ID }}
+    secrets: inherit

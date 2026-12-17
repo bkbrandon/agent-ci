@@ -1,0 +1,68 @@
+# Repository configuration for agent-ci dogfooding (PR Code Review Agent).
+human_reviewers: []
+
+risk:
+  threshold: 50
+  max_non_test_loc: 250
+  moderate_non_test_loc: 120
+  max_non_test_files: 8
+  moderate_non_test_files: 5
+  shared_contract_paths:
+    - criteria-packs/schemas/
+    - criteria-packs/core.yaml
+    - reviewer/prompts/
+  cross_stack_pairs:
+    - - reviewer/
+      - tools/zero-pii/
+  extra_test_paths:
+    - reviewer/tests/
+    - "**/*_test.go"
+    - "**/test_*.py"
+  default_codeowners_fallback:
+    - .github/
+    - reviewer/
+    - criteria-packs/
+    - tools/zero-pii/
+    - actions/
+    - scripts/
+
+criteria:
+  packs:
+    - core
+    - python
+    - go
+    - github-actions
+  local_dir: null
+  disable_ids: []
+
+prompts:
+  context_file: AGENTS.md
+  max_context_chars: 4000
+
+evidence:
+  short_circuit_scanners:
+    - gitleaks
+    - zero-pii
+  advisory_in_diff_risk_floor: 50
+  blocking_scanner_risk_floor: 75
+  max_prompt_chars: 10000
+  max_findings_per_scanner: 15
+
+merge:
+  enabled: true
+  allowed_base_refs:
+    - main
+  merge_method: squash
+  cleanup_issue_labels:
+    - agent:in-review
+
+harvest:
+  manifests:
+    - reviewer/requirements.txt
+    - tools/zero-pii/go.mod
+  output_dir: .agents/skills/pr-code-review/criteria
+
+required_checks:
+  - Reviewer Engine & Criteria Packs
+  - Zero-PII Scanner Go Tests
+  - Scripts Syntax & Hygiene

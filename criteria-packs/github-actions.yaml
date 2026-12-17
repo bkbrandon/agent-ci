@@ -1,0 +1,16 @@
+criteria:
+  - id: GHA-SEC-01
+    applies_to: [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml"]
+    exclude: []
+    category: security_privacy
+    default_severity: blocking
+    title: Enforce least-privilege GitHub Actions security and SHA-pinned actions
+    check: >
+      Ensure workflows declare minimal explicit `permissions` (`{}` at top level),
+      pin third-party actions to full 40-char commit SHAs, pass untrusted event
+      or input values through `env:` instead of interpolating `${{ ... }}` in
+      `run:`, set `persist-credentials: false` on checkouts unless needed, and
+      avoid unsafe `pull_request_target` execution over untrusted PR code.
+    why: >
+      Prevents workflow script injection, token exfiltration from untrusted PRs,
+      and supply-chain compromises from mutable action tags.

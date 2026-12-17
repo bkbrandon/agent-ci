@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReviewAgentConfig",
+  "description": "Per-repository configuration schema for .github/review-agent.yml.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "human_reviewers": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threshold": { "type": "integer", "minimum": 0, "maximum": 100, "default": 50 },
+        "max_non_test_loc": { "type": "integer", "minimum": 1, "default": 250 },
+        "moderate_non_test_loc": { "type": "integer", "minimum": 1, "default": 120 },
+        "max_non_test_files": { "type": "integer", "minimum": 1, "default": 8 },
+        "moderate_non_test_files": { "type": "integer", "minimum": 1, "default": 5 },
+        "shared_contract_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "cross_stack_pairs": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "default": []
+        },
+        "extra_test_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "extra_lockfiles": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "default_codeowners_fallback": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [".github/"]
+        }
+      }
+    },
+    "criteria": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "packs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": ["core"]
+        },
+        "local_dir": {
+          "type": ["string", "null"],
+          "default": ".agents/skills/pr-code-review/criteria"
+        },
+        "disable_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        }
+      }
+    },
+    "prompts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "context_file": {
+          "type": ["string", "null"],
+          "default": "AGENTS.md"
+        },
+        "max_context_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 4000
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "short_circuit_scanners": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": ["gitleaks"]
+        },
+        "advisory_in_diff_risk_floor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 50
+        },
+        "blocking_scanner_risk_floor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 75
+        },
+        "max_prompt_chars": {
+          "type": "integer",
+          "minimum": 500,
+          "default": 10000
+        },
+        "max_findings_per_scanner": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 15
+        }
+      }
+    },
+    "merge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "allowed_base_refs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "merge_method": {
+          "type": "string",
+          "enum": ["squash", "merge", "rebase"],
+          "default": "squash"
+        },
+        "cleanup_issue_labels": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": ["agent:in-review"]
+        }
+      }
+    },
+    "harvest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifests": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "output_dir": {
+          "type": "string",
+          "minLength": 1,
+          "default": ".agents/skills/pr-code-review/criteria"
+        }
+      }
+    },
+    "required_checks": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    }
+  }
+}

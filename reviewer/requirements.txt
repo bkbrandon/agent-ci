@@ -1,0 +1,5 @@
+google-antigravity
+pydantic>=2.7,<3.0
+PyYAML>=6.0
+jsonschema>=4.20
+pytest>=8.0

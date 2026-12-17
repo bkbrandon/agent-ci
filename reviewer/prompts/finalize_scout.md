@@ -1,0 +1,1 @@
+Scout inspection budget is complete. Do NOT call any read or search tools — immediately invoke `finish` with your complete `ScoutReport` JSON synthesizing your caller context notes and draft `PRReviewVerdict`.

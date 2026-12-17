@@ -1,0 +1,70 @@
+criteria:
+  - id: CORE-CORRECT-01
+    applies_to: ["**/*"]
+    exclude: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.txt", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.svg"]
+    category: correctness
+    default_severity: blocking
+    title: Verify logic invariants, edge cases, and caller contracts
+    check: >
+      Check every modified conditional, loop boundary, nil/null/undefined path,
+      timezone/date boundary, and cross-file caller contract for logical defects
+      or silent fallbacks that drop or corrupt state.
+    why: >
+      Compiler and linter checks pass even when business invariants, off-by-one
+      bounds, or caller assumptions break under realistic inputs.
+
+  - id: CORE-READ-01
+    applies_to: ["**/*.go", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.rs"]
+    exclude: []
+    category: readability
+    default_severity: suggestion
+    title: Clear naming, cohesive helpers, and self-documenting control flow
+    check: >
+      Functions should have a single clear responsibility, descriptive domain
+      names, and early returns instead of deep nested branches. Flag misleading
+      variable/function names or dead/commented-out code blocks.
+    why: >
+      Clean, obvious code minimizes review time and prevents future agent or
+      human edits from misunderstanding subtle state invariants.
+
+  - id: CORE-COMPLEX-01
+    applies_to: ["**/*.go", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.rs"]
+    exclude: ["**/*_test.go", "**/*.test.*", "**/*.spec.*", "**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py"]
+    category: readability
+    default_severity: suggestion
+    title: Avoid duplicated non-trivial business logic and sprawling functions
+    check: >
+      When non-trivial domain logic is duplicated across components or functions
+      grow past clear single-screen readability with tangled state mutations,
+      suggest extracting a focused pure helper (blocking only if divergence risks bugs).
+    why: >
+      Duplicated business rules diverge silently when one callsite is patched
+      later while another is forgotten.
+
+  - id: TEST-ADEQUACY-01
+    applies_to: ["**/*.go", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.rs"]
+    exclude: ["**/*_test.go", "**/*.test.*", "**/*.spec.*", "**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py", "**/*.d.ts"]
+    category: testing
+    default_severity: blocking
+    title: Non-trivial behavior changes and bug fixes require deterministic unit tests
+    check: >
+      Every new parser, state reconciler, API handler, security/privacy guard, or
+      bug fix must add or update deterministic unit tests covering the fixed
+      regression and primary behavior without calling live external APIs.
+    why: >
+      Untested logic regressions recur silently, especially when automated agents
+      refactor adjacent components.
+
+  - id: TEST-EDGE-01
+    applies_to: ["**/*_test.go", "**/*.test.*", "**/*.spec.*", "**/tests/**/*.py", "**/test/**/*.py", "**/test_*.py", "**/*_test.py"]
+    exclude: []
+    category: testing
+    default_severity: blocking
+    title: Tests must assert failure modes, boundary inputs, and real behavior
+    check: >
+      Verify tests check boundary/empty/malformed/offline inputs and assert
+      meaningful state or output invariants rather than tautological mocks or
+      happy-path-only assertions.
+    why: >
+      Superficial tests create false confidence while leaving boundary panics,
+      serialization failures, or auth bypasses uncovered.

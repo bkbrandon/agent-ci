@@ -1,0 +1,121 @@
+name: 'Zero-PII Repository Scan'
+description: 'Run the standalone Go Zero-PII scanner and emit SARIF 2.1.0 + evidence metadata.'
+
+inputs:
+  root:
+    description: 'Repository root directory to scan'
+    required: false
+    default: '.'
+  config:
+    description: 'Optional path to .zero-pii.json config file'
+    required: false
+    default: ''
+  enforcement:
+    description: 'blocking or advisory'
+    required: false
+    default: 'blocking'
+  sarif-out:
+    description: 'Output path for SARIF 2.1.0 results'
+    required: false
+    default: 'zero-pii.sarif'
+  meta-out:
+    description: 'Output path for normalized evidence metadata JSON'
+    required: false
+    default: 'zero-pii.meta.json'
+  go-version:
+    description: 'Go toolchain version used to compile zero-pii CLI'
+    required: false
+    default: '1.24'
+  scanner-dir:
+    description: 'Path to tools/zero-pii (defaults to the action repository bundle)'
+    required: false
+    default: ''
+  blocked-digests:
+    description: 'Optional JSON map or key=label list of salted SHA-256 blocked digests'
+    required: false
+    default: ''
+  token-salt:
+    description: 'Optional token_hash_salt override'
+    required: false
+    default: ''
+
+outputs:
+  findings-count:
+    description: 'Number of Zero-PII violations detected'
+    value: ${{ steps.scan.outputs.count }}
+  sarif-file:
+    description: 'Path to emitted SARIF 2.1.0 file'
+    value: ${{ steps.scan.outputs.sarif_file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Go for Zero-PII scanner
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Run Zero-PII Scanner
+      id: scan
+      shell: bash
+      env:
+        SCAN_ROOT: ${{ inputs.root }}
+        SCAN_CONFIG: ${{ inputs.config }}
+        ENFORCEMENT: ${{ inputs.enforcement }}
+        SARIF_OUT: ${{ inputs.sarif-out }}
+        META_OUT: ${{ inputs.meta-out }}
+        SCANNER_DIR: ${{ inputs.scanner-dir }}
+        ZERO_PII_BLOCKED_DIGESTS: ${{ inputs.blocked-digests }}
+        ZERO_PII_SALT: ${{ inputs.token-salt }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$(dirname "${SARIF_OUT}")" "$(dirname "${META_OUT}")"
+        args=(scan --root "${SCAN_ROOT}" --format sarif --out "${SARIF_OUT}" --fail-on-findings=false)
+        if [[ -n "${SCAN_CONFIG}" && -f "${SCAN_CONFIG}" ]]; then
+          args+=(--config "${SCAN_CONFIG}")
+        fi
+
+        scanner_dir="${SCANNER_DIR:-}"
+        if [[ -z "${scanner_dir}" || ! -d "${scanner_dir}" ]]; then
+          scanner_dir="${GITHUB_ACTION_PATH}/../../tools/zero-pii"
+        fi
+
+        go run -C "${scanner_dir}" ./cmd/zero-pii "${args[@]}"
+
+        count=0
+        if [[ -s "${SARIF_OUT}" ]]; then
+          count="$(jq '[.runs[]?.results[]?] | length' "${SARIF_OUT}")"
+        fi
+        status="clean"
+        if [[ "${count}" -gt 0 ]]; then
+          status="findings"
+        fi
+
+        jq -n \
+          --arg scanner "zero-pii" \
+          --arg status "${status}" \
+          --arg enforcement "${ENFORCEMENT}" \
+          --argjson findings_count "${count}" \
+          --arg sarif_file "$(basename "${SARIF_OUT}")" \
+          '{
+            scanner: $scanner,
+            status: $status,
+            enforcement: $enforcement,
+            findings_count: $findings_count,
+            sarif_file: $sarif_file,
+            redact_messages: false
+          }' > "${META_OUT}"
+
+        echo "count=${count}" >> "${GITHUB_OUTPUT}"
+        echo "sarif_file=${SARIF_OUT}" >> "${GITHUB_OUTPUT}"
+
+        {
+          echo "### Zero-PII Scanner"
+          echo "- Findings: **${count}**"
+          echo "- Enforcement: \`${ENFORCEMENT}\`"
+        } >> "${GITHUB_STEP_SUMMARY}"
+
+        if [[ "${ENFORCEMENT}" == "blocking" && "${count}" -gt 0 ]]; then
+          exit 1
+        fi
