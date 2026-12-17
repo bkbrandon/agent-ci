@@ -70,10 +70,17 @@ runs:
         ZERO_PII_SALT: ${{ inputs.token-salt }}
       run: |
         set -euo pipefail
-        mkdir -p "$(dirname "${SARIF_OUT}")" "$(dirname "${META_OUT}")"
-        args=(scan --root "${SCAN_ROOT}" --format sarif --out "${SARIF_OUT}" --fail-on-findings=false)
-        if [[ -n "${SCAN_CONFIG}" && -f "${SCAN_CONFIG}" ]]; then
-          args+=(--config "${SCAN_CONFIG}")
+        abs_root="$(realpath -m "${SCAN_ROOT}")"
+        abs_sarif="$(realpath -m "${SARIF_OUT}")"
+        abs_meta="$(realpath -m "${META_OUT}")"
+        mkdir -p "$(dirname "${abs_sarif}")" "$(dirname "${abs_meta}")"
+
+        args=(scan --root "${abs_root}" --format sarif --out "${abs_sarif}" --fail-on-findings=false)
+        if [[ -n "${SCAN_CONFIG}" ]]; then
+          abs_config="$(realpath -m "${SCAN_CONFIG}")"
+          if [[ -f "${abs_config}" ]]; then
+            args+=(--config "${abs_config}")
+          fi
         fi
 
         scanner_dir="${SCANNER_DIR:-}"
@@ -84,8 +91,8 @@ runs:
         go run -C "${scanner_dir}" ./cmd/zero-pii "${args[@]}"
 
         count=0
-        if [[ -s "${SARIF_OUT}" ]]; then
-          count="$(jq '[.runs[]?.results[]?] | length' "${SARIF_OUT}")"
+        if [[ -s "${abs_sarif}" ]]; then
+          count="$(jq '[.runs[]?.results[]?] | length' "${abs_sarif}")"
         fi
         status="clean"
         if [[ "${count}" -gt 0 ]]; then
@@ -97,7 +104,7 @@ runs:
           --arg status "${status}" \
           --arg enforcement "${ENFORCEMENT}" \
           --argjson findings_count "${count}" \
-          --arg sarif_file "$(basename "${SARIF_OUT}")" \
+          --arg sarif_file "$(basename "${abs_sarif}")" \
           '{
             scanner: $scanner,
             status: $status,
@@ -105,10 +112,10 @@ runs:
             findings_count: $findings_count,
             sarif_file: $sarif_file,
             redact_messages: false
-          }' > "${META_OUT}"
+          }' > "${abs_meta}"
 
         echo "count=${count}" >> "${GITHUB_OUTPUT}"
-        echo "sarif_file=${SARIF_OUT}" >> "${GITHUB_OUTPUT}"
+        echo "sarif_file=${abs_sarif}" >> "${GITHUB_OUTPUT}"
 
         {
           echo "### Zero-PII Scanner"
