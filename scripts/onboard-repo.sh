@@ -14,23 +14,29 @@ usage() {
 Usage: onboard-repo.sh --repo <owner/repo> [options]
 
 Options:
-  --repo <owner/repo>          Target repository (required unless inside a GitHub clone)
-  --project <gcp-project>      Sets GCP_PROJECT_ID variable
-  --wif-provider <resource>    Sets WIF_REVIEWER_PROVIDER variable
-  --wif-sa <email>             Sets WIF_REVIEWER_SERVICE_ACCOUNT variable
-  --reviewer-app-id <id>       Sets REVIEWER_GH_APP_ID variable
-  --agent-app-id <id>          Sets AGENT_GH_APP_ID variable (for fast-track merge)
-  --human-logins <csv>         Sets HUMAN_REVIEWER_LOGINS variable (optional override)
-  --apply-ruleset              Run setup-branch-ruleset.sh on the repo
-  --ruleset-config <path>      Optional .github/review-agent.yml path for required checks
-  -h, --help                   Show help
+  --repo <owner/repo>              Target repository (required unless inside a GitHub clone)
+  --project <gcp-project>          Sets REVIEWER_GCP_PROJECT_ID variable (leaves GCP_PROJECT_ID untouched)
+  --wif-provider <resource>        Sets WIF_REVIEWER_PROVIDER variable
+  --wif-sa <email>                 Sets WIF_REVIEWER_SERVICE_ACCOUNT variable
+  --wif-agent-sa <email>           Sets WIF_AGENT_SERVICE_ACCOUNT variable
+  --reviewer-key-secret <ref>      Sets REVIEWER_KEY_GCP_SECRET variable (e.g. project/reviewer-gh-app-private-key)
+  --agent-key-secret <ref>         Sets AGENT_KEY_GCP_SECRET variable (e.g. project/agent-gh-app-private-key)
+  --reviewer-app-id <id>           Sets REVIEWER_GH_APP_ID variable
+  --agent-app-id <id>              Sets AGENT_GH_APP_ID variable (for fast-track merge)
+  --human-logins <csv>             Sets HUMAN_REVIEWER_LOGINS variable (optional override)
+  --apply-ruleset                  Run setup-branch-ruleset.sh on the repo
+  --ruleset-config <path>          Optional .github/review-agent.yml path for required checks
+  -h, --help                       Show help
 EOF
 }
 
 GITHUB_REPO=""
-GCP_PROJECT_ID=""
+REVIEWER_GCP_PROJECT_ID=""
 WIF_PROVIDER=""
 WIF_SA=""
+WIF_AGENT_SA=""
+REVIEWER_KEY_SECRET=""
+AGENT_KEY_SECRET=""
 REVIEWER_APP_ID=""
 AGENT_APP_ID=""
 HUMAN_LOGINS=""
@@ -44,7 +50,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --project)
-      GCP_PROJECT_ID="${2:?--project requires a value}"
+      REVIEWER_GCP_PROJECT_ID="${2:?--project requires a value}"
       shift 2
       ;;
     --wif-provider)
@@ -53,6 +59,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --wif-sa)
       WIF_SA="${2:?--wif-sa requires a value}"
+      shift 2
+      ;;
+    --wif-agent-sa)
+      WIF_AGENT_SA="${2:?--wif-agent-sa requires a value}"
+      shift 2
+      ;;
+    --reviewer-key-secret)
+      REVIEWER_KEY_SECRET="${2:?--reviewer-key-secret requires a value}"
+      shift 2
+      ;;
+    --agent-key-secret)
+      AGENT_KEY_SECRET="${2:?--agent-key-secret requires a value}"
       shift 2
       ;;
     --reviewer-app-id)
@@ -118,9 +136,12 @@ set_var_if_present() {
   fi
 }
 
-set_var_if_present "GCP_PROJECT_ID" "${GCP_PROJECT_ID}"
+set_var_if_present "REVIEWER_GCP_PROJECT_ID" "${REVIEWER_GCP_PROJECT_ID}"
 set_var_if_present "WIF_REVIEWER_PROVIDER" "${WIF_PROVIDER}"
 set_var_if_present "WIF_REVIEWER_SERVICE_ACCOUNT" "${WIF_SA}"
+set_var_if_present "WIF_AGENT_SERVICE_ACCOUNT" "${WIF_AGENT_SA}"
+set_var_if_present "REVIEWER_KEY_GCP_SECRET" "${REVIEWER_KEY_SECRET}"
+set_var_if_present "AGENT_KEY_GCP_SECRET" "${AGENT_KEY_SECRET}"
 set_var_if_present "REVIEWER_GH_APP_ID" "${REVIEWER_APP_ID}"
 set_var_if_present "AGENT_GH_APP_ID" "${AGENT_APP_ID}"
 set_var_if_present "HUMAN_REVIEWER_LOGINS" "${HUMAN_LOGINS}"
@@ -159,7 +180,11 @@ cat <<EOF
 ==> Repository ${GITHUB_REPO} variables and labels updated.
 Remaining manual / secret steps:
   1. Ensure your Reviewer & Engineer GitHub Apps are installed on ${GITHUB_REPO}.
-  2. Set repository secrets (if not inherited from organization secrets):
+  2. GitHub App keys:
+     - Using GCP Secret Manager (recommended — no per-repo PEM secrets needed):
+       Confirm WIF_AGENT_SERVICE_ACCOUNT, REVIEWER_KEY_GCP_SECRET, and AGENT_KEY_GCP_SECRET are set above,
+       and that ${GITHUB_REPO} is allowed by your GCP WIF provider.
+     - Or using GitHub repo secrets instead of Secret Manager:
        gh secret set REVIEWER_GH_APP_PRIVATE_KEY --repo ${GITHUB_REPO} < path/to/reviewer.pem
        gh secret set AGENT_GH_APP_PRIVATE_KEY --repo ${GITHUB_REPO} < path/to/engineer.pem
      (Optional for zero-pii digests):

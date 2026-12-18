@@ -54,40 +54,49 @@ A reusable, security-hardened GitHub Actions platform that composes deterministi
 - **`scripts/`** — Multi-repo setup and autonomous bot helpers:
   - [`bot-gh`](scripts/bot-gh) — Multi-repo GitHub App wrapper (`gh` + git HTTPS credential helper) with per-repo installation token caching.
   - [`upload-pr-screenshot`](scripts/upload-pr-screenshot) — Uploads UI verification PNGs to an orphan `pr-assets` branch.
-  - [`setup-reviewer-wif.sh`](scripts/setup-reviewer-wif.sh) — Provisions shared Vertex-only GCP WIF provider + Service Account with an explicit repository allowlist.
+  - [`setup-reviewer-wif.sh`](scripts/setup-reviewer-wif.sh) — Provisions shared Vertex-only + optional Secret Manager GCP WIF provider and Service Accounts restricted by repo/owner and workflow ref.
   - [`setup-branch-ruleset.sh`](scripts/setup-branch-ruleset.sh) — Idempotently configures branch protection rulesets (including `integration_id`-pinned `code-review-agent`).
-  - [`onboard-repo.sh`](scripts/onboard-repo.sh) — Sets repo variables, workflow labels, and optional branch rulesets.
+  - [`onboard-repo.sh`](scripts/onboard-repo.sh) — Sets repo variables (`REVIEWER_GCP_PROJECT_ID`, WIF, Secret Manager, and App IDs), workflow labels, and optional branch rulesets.
 
 ## Quickstart: Onboarding a Repository
 
-### 1. Provision GCP Vertex WIF (One-Time Shared Setup)
+### 1. Provision GCP Vertex WIF & Secret Manager (One-Time Shared Setup)
 
-Grant only `roles/aiplatform.user` and `roles/serviceusage.serviceUsageConsumer` to an explicit repository allowlist:
+Grant `roles/aiplatform.user` and `roles/serviceusage.serviceUsageConsumer` to `pr-reviewer`, optionally create `pr-agent` + Secret Manager secrets so new repos need **zero** per-repo GitHub `.pem` secrets, and restrict OIDC tokens to `bkbrandon/agent-ci/.github/workflows/`:
 
 ```bash
 ./scripts/setup-reviewer-wif.sh \
-  --project "<gcp-project-id>" \
-  --repos "owner/repo-a,owner/repo-b" \
-  --set-vars
+  --project "<reviewer-gcp-project-id>" \
+  --owner "<your-github-owner>" \
+  --enable-secret-manager \
+  --reviewer-pem path/to/reviewer.pem \
+  --agent-pem path/to/engineer.pem
 ```
 
-### 2. Configure Repository Variables, Secrets & Labels
+*(You can pass `--repos "owner/repo-a,owner/repo-b"` instead of `--owner` for an explicit allowlist, and omit `--enable-secret-manager` if you prefer storing `REVIEWER_GH_APP_PRIVATE_KEY` / `AGENT_GH_APP_PRIVATE_KEY` as GitHub repository secrets.)*
+
+### 2. Configure Repository Variables, Labels & Optional Ruleset
+
+Pass `--project <reviewer-gcp-project-id>` (sets `REVIEWER_GCP_PROJECT_ID`, leaving any app `GCP_PROJECT_ID` untouched):
 
 ```bash
 ./scripts/onboard-repo.sh \
   --repo "owner/repo-a" \
-  --project "<gcp-project-id>" \
+  --project "<reviewer-gcp-project-id>" \
   --wif-provider "projects/.../providers/github-pr-oidc" \
-  --wif-sa "pr-reviewer@<gcp-project-id>.iam.gserviceaccount.com" \
+  --wif-sa "pr-reviewer@<reviewer-gcp-project-id>.iam.gserviceaccount.com" \
+  --wif-agent-sa "pr-agent@<reviewer-gcp-project-id>.iam.gserviceaccount.com" \
+  --reviewer-key-secret "<reviewer-gcp-project-id>/reviewer-gh-app-private-key" \
+  --agent-key-secret "<reviewer-gcp-project-id>/agent-gh-app-private-key" \
   --reviewer-app-id "<reviewer-github-app-id>" \
   --agent-app-id "<engineer-github-app-id>" \
   --apply-ruleset \
   --ruleset-config ".github/review-agent.yml"
 ```
 
-Then set repository (or organization) secrets:
-- `REVIEWER_GH_APP_PRIVATE_KEY` (required) — PEM private key for the read-only Reviewer GitHub App.
-- `AGENT_GH_APP_PRIVATE_KEY` (optional) — PEM private key for the Engineer/Merge GitHub App (`fast-track-merge` & `cleanup-merged-pr`).
+Repository secrets (when **not** using GCP Secret Manager or when enabling `zero-pii` digests):
+- `REVIEWER_GH_APP_PRIVATE_KEY` — Only needed if `REVIEWER_KEY_GCP_SECRET` is omitted.
+- `AGENT_GH_APP_PRIVATE_KEY` — Only needed if `AGENT_KEY_GCP_SECRET` is omitted.
 - `ZERO_PII_BLOCKED_DIGESTS` & `ZERO_PII_SALT` (optional) — Private salted SHA-256 digests checked by `zero-pii`.
 
 ### 3. Add Thin Caller Workflows & `.github/review-agent.yml`
@@ -122,10 +131,10 @@ Key sections:
 Hash sensitive personal strings offline without committing plaintext to source control:
 
 ```bash
-go run -C tools/zero-pii ./cmd/zero-pii hash-token --token "sensitive-value" --label "personal-id"
+printf '%s' 'sensitive-value' | go run -C tools/zero-pii ./cmd/zero-pii hash-token --salt "${ZERO_PII_SALT}"
 ```
 
-Pass the resulting `<salt>$<sha256>` / JSON map via `ZERO_PII_BLOCKED_DIGESTS` at scan time or inspect locally:
+Pass the resulting `<64hex>=<label>` pairs or JSON map (`{"<64hex>":"<label>"}`) via `ZERO_PII_BLOCKED_DIGESTS` at scan time or inspect locally:
 
 ```bash
 go run -C tools/zero-pii ./cmd/zero-pii scan --root . --format text

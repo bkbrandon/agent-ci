@@ -43,6 +43,21 @@ on:
         type: string
         required: false
         default: ''
+      wif_agent_service_account:
+        description: 'Optional GCP Service Account email for Engineer/Merge App Secret Manager access'
+        type: string
+        required: false
+        default: ''
+      reviewer_key_gcp_secret:
+        description: 'Optional GCP Secret Manager secret ref for Reviewer App PEM (e.g. project/reviewer-gh-app-private-key)'
+        type: string
+        required: false
+        default: ''
+      agent_key_gcp_secret:
+        description: 'Optional GCP Secret Manager secret ref for Engineer App PEM (e.g. project/agent-gh-app-private-key)'
+        type: string
+        required: false
+        default: ''
       review_model:
         description: 'Primary Antigravity model for criteria synthesis'
         type: string
@@ -65,10 +80,10 @@ on:
         default: true
     secrets:
       REVIEWER_GH_APP_PRIVATE_KEY:
-        description: 'Reviewer GitHub App PEM private key'
+        description: 'Reviewer GitHub App PEM private key (optional if reviewer_key_gcp_secret is configured)'
         required: false
       AGENT_GH_APP_PRIVATE_KEY:
-        description: 'Engineer GitHub App PEM private key for opening PR'
+        description: 'Engineer GitHub App PEM private key for opening PR (optional if agent_key_gcp_secret is configured)'
         required: false
 
 permissions: {}
@@ -90,9 +105,30 @@ jobs:
       ANTIGRAVITY_REVIEW_MODEL: ${{ inputs.review_model }}
       HUMAN_REVIEWER_LOGIN: ${{ inputs.human_reviewer_login }}
       REVIEWER_GH_APP_ID: ${{ inputs.reviewer_gh_app_id }}
-      REVIEWER_GH_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_GH_APP_PRIVATE_KEY }}
       CONFIG_REL_PATH: ${{ inputs.config_path }}
     steps:
+      - name: Determine secret source for GitHub Apps
+        id: check_secrets
+        env:
+          HAS_APP_KEY: ${{ secrets.REVIEWER_GH_APP_PRIVATE_KEY != '' }}
+          HAS_AGENT_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY != '' }}
+          WIF_REVIEWER_PROVIDER: ${{ inputs.wif_reviewer_provider }}
+          WIF_REVIEWER_SERVICE_ACCOUNT: ${{ inputs.wif_reviewer_service_account }}
+          WIF_AGENT_SERVICE_ACCOUNT: ${{ inputs.wif_agent_service_account }}
+          REVIEWER_KEY_GCP_SECRET: ${{ inputs.reviewer_key_gcp_secret }}
+          AGENT_KEY_GCP_SECRET: ${{ inputs.agent_key_gcp_secret }}
+        run: |
+          if [[ "$HAS_APP_KEY" != "true" && -n "$WIF_REVIEWER_PROVIDER" && -n "$WIF_REVIEWER_SERVICE_ACCOUNT" && -n "$REVIEWER_KEY_GCP_SECRET" ]]; then
+            echo "use_gcp_reviewer_secret=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_gcp_reviewer_secret=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$HAS_AGENT_KEY" != "true" && -n "$WIF_REVIEWER_PROVIDER" && -n "$WIF_AGENT_SERVICE_ACCOUNT" && -n "$AGENT_KEY_GCP_SECRET" ]]; then
+            echo "use_gcp_agent_secret=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_gcp_agent_secret=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: target
@@ -105,11 +141,20 @@ jobs:
           path: engine
           persist-credentials: false
 
-      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ inputs.wif_reviewer_provider }}
           service_account: ${{ inputs.wif_reviewer_service_account }}
           export_environment_variables: true
+
+      - name: Fetch Reviewer GitHub App key from GCP Secret Manager
+        id: reviewer_secret
+        if: ${{ steps.check_secrets.outputs.use_gcp_reviewer_secret == 'true' }}
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
+        with:
+          encoding: base64
+          secrets: |-
+            key:${{ inputs.reviewer_key_gcp_secret }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -125,6 +170,7 @@ jobs:
       - name: Run Criteria Harvester
         env:
           PYTHONPATH: ${{ github.workspace }}/engine
+          REVIEWER_GH_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_GH_APP_PRIVATE_KEY || steps.reviewer_secret.outputs.key }}
         run: |
           args=(
             -m reviewer.cli harvest-criteria
@@ -154,21 +200,44 @@ jobs:
               --packs-dir "${GITHUB_WORKSPACE}/engine/criteria-packs"
           fi
 
+      - name: Check for proposed criteria diff
+        id: check_diff
+        if: ${{ inputs.open_pr }}
+        run: |
+          if git -C "${GITHUB_WORKSPACE}/target" diff --quiet && [[ -z "$(git -C "${GITHUB_WORKSPACE}/target" ls-files --others --exclude-standard)" ]]; then
+            echo "No criteria changes proposed."
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Authenticate Engineer Service Account (Keyless WIF)
+        if: ${{ inputs.open_pr && steps.check_diff.outputs.has_changes == 'true' && steps.check_secrets.outputs.use_gcp_agent_secret == 'true' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.wif_reviewer_provider }}
+          service_account: ${{ inputs.wif_agent_service_account }}
+          export_environment_variables: true
+
+      - name: Fetch Engineer GitHub App key from GCP Secret Manager
+        id: agent_secret
+        if: ${{ inputs.open_pr && steps.check_diff.outputs.has_changes == 'true' && steps.check_secrets.outputs.use_gcp_agent_secret == 'true' }}
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
+        with:
+          encoding: base64
+          secrets: |-
+            key:${{ inputs.agent_key_gcp_secret }}
+
       - name: Mint GitHub App token for PR creation
         id: mint_token
-        if: ${{ inputs.open_pr }}
+        if: ${{ inputs.open_pr && steps.check_diff.outputs.has_changes == 'true' }}
         env:
           PYTHONPATH: ${{ github.workspace }}/engine
           AGENT_GH_APP_ID: ${{ inputs.agent_gh_app_id }}
-          AGENT_GH_APP_PRIVATE_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY }}
+          AGENT_GH_APP_PRIVATE_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY || steps.agent_secret.outputs.key }}
         run: |
           if [[ -z "${AGENT_GH_APP_ID:-}" || -z "${AGENT_GH_APP_PRIVATE_KEY:-}" ]]; then
             echo "AGENT_GH_APP_ID or AGENT_GH_APP_PRIVATE_KEY not configured; skipping PR creation."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if git -C "${GITHUB_WORKSPACE}/target" diff --quiet && [[ -z "$(git -C "${GITHUB_WORKSPACE}/target" ls-files --others --exclude-standard)" ]]; then
-            echo "No criteria changes proposed."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
