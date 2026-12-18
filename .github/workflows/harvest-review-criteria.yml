@@ -1,0 +1,27 @@
+name: Harvest PR Review Criteria
+
+on:
+  schedule:
+    - cron: '19 10 * * 0'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  harvest:
+    permissions:
+      contents: read
+      id-token: write
+    uses: $/.github/workflows/reusable-harvest-criteria.yml
+    with:
+      engine_repo: 'bkbrandon/agent-ci'
+      engine_ref: 'main'
+      human_reviewer_login: 'bkbrandon'
+      gcp_project_id: ${{ vars.REVIEWER_GCP_PROJECT_ID }}
+      wif_reviewer_provider: ${{ vars.WIF_REVIEWER_PROVIDER }}
+      wif_reviewer_service_account: ${{ vars.WIF_REVIEWER_SERVICE_ACCOUNT }}
+      wif_agent_service_account: ${{ vars.WIF_AGENT_SERVICE_ACCOUNT }}
+      reviewer_key_gcp_secret: ${{ vars.REVIEWER_KEY_GCP_SECRET }}
+      agent_key_gcp_secret: ${{ vars.AGENT_KEY_GCP_SECRET }}
+      reviewer_gh_app_id: ${{ vars.REVIEWER_GH_APP_ID }}
+      agent_gh_app_id: ${{ vars.AGENT_GH_APP_ID }}

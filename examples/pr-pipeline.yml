@@ -7,7 +7,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, closed]
   pull_request_review:
     types: [submitted]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] Gated to maintainer /review and /merge PR comments; untrusted PR code is never executed.
     types: [created]
 
 permissions: {}
@@ -33,7 +33,17 @@ jobs:
 
   review:
     needs: [security]
-    if: always() && !cancelled()
+    if: |
+      always() && !cancelled() && (
+        github.event_name == 'pull_request' ||
+        github.event_name == 'pull_request_review' ||
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request != null &&
+          (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') &&
+          (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/merge'))
+        )
+      )
     permissions:
       actions: read
       contents: read

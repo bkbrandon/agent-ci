@@ -1,0 +1,63 @@
+name: PR Security & Review Pipeline
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  pull_request_review:
+    types: [submitted]
+  issue_comment: # zizmor: ignore[dangerous-triggers] Gated to owner /review and /merge PR comments; untrusted PR code is never executed.
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: pr-pipeline-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed' && !github.event.pull_request.draft
+    permissions:
+      contents: read
+    uses: $/.github/workflows/reusable-security-ci.yml
+    with:
+      evidence_prefix: 'agent-ci'
+      go_dirs: 'tools/zero-pii'
+      go_version: '1.24'
+      enable_zero_pii: true
+      zero_pii_enforcement: 'blocking'
+      engine_repo: 'bkbrandon/agent-ci'
+      engine_ref: 'main'
+
+  review:
+    needs: [security]
+    if: |
+      always() && !cancelled() && (
+        github.event_name == 'pull_request' ||
+        github.event_name == 'pull_request_review' ||
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request != null &&
+          github.event.comment.user.login == 'bkbrandon' &&
+          (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/merge'))
+        )
+      )
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    uses: $/.github/workflows/reusable-pr-review.yml
+    with:
+      engine_repo: 'bkbrandon/agent-ci'
+      engine_ref: 'main'
+      evidence_artifact_pattern: 'security-evidence-*'
+      human_reviewer_login: 'bkbrandon'
+      gcp_project_id: ${{ vars.REVIEWER_GCP_PROJECT_ID }}
+      wif_reviewer_provider: ${{ vars.WIF_REVIEWER_PROVIDER }}
+      wif_reviewer_service_account: ${{ vars.WIF_REVIEWER_SERVICE_ACCOUNT }}
+      wif_agent_service_account: ${{ vars.WIF_AGENT_SERVICE_ACCOUNT }}
+      reviewer_key_gcp_secret: ${{ vars.REVIEWER_KEY_GCP_SECRET }}
+      agent_key_gcp_secret: ${{ vars.AGENT_KEY_GCP_SECRET }}
+      reviewer_gh_app_id: ${{ vars.REVIEWER_GH_APP_ID }}
+      agent_gh_app_id: ${{ vars.AGENT_GH_APP_ID }}

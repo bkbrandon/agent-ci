@@ -1,5 +1,6 @@
 # Repository configuration for agent-ci dogfooding (PR Code Review Agent).
-human_reviewers: []
+human_reviewers:
+  - bkbrandon
 
 risk:
   threshold: 50
