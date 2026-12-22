@@ -177,6 +177,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_harv.add_argument("--human-logins", default="")
     p_harv.add_argument("--apply", action="store_true")
 
+    p_spec = sub.add_parser(
+        "validate-issue-spec",
+        help="Validate an issue event payload for required Invariants & Proof Obligations",
+    )
+    p_spec.add_argument("--event-file", type=Path, default=None, help="Path to GitHub event JSON (defaults to GITHUB_EVENT_PATH)")
+    p_spec.add_argument("--repo", default=None, help="owner/repo (defaults to event repository.full_name or GITHUB_REPOSITORY)")
+    p_spec.add_argument("--config", type=Path, default=None)
+    p_spec.add_argument("--repo-root", type=Path, default=None, help="Trusted default-branch checkout root for .github/review-agent.yml")
+    p_spec.add_argument("--dry-run", action="store_true", help="Evaluate without making GitHub API calls")
+    p_spec.add_argument("--exit-zero-on-fail", action="store_true", help="Exit 0 after applying fail mutations")
+
     return parser
 
 
@@ -388,6 +399,66 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(proposal.model_dump(), indent=2))
         return 0
+
+    if args.command == "validate-issue-spec":
+        from reviewer.issue_spec_gate import apply_issue_spec_decision, evaluate_issue_spec
+
+        event_path = args.event_file
+        if event_path is None:
+            raw_env_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+            if not raw_env_path:
+                sys.stderr.write("validate-issue-spec error: GITHUB_EVENT_PATH or --event-file is required\n")
+                return 1
+            event_path = Path(raw_env_path)
+        if not event_path.is_file():
+            sys.stderr.write("validate-issue-spec error: event file does not exist\n")
+            return 1
+        try:
+            event = json.loads(event_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            sys.stderr.write("validate-issue-spec error: event file is malformed JSON or unreadable\n")
+            return 1
+        if not isinstance(event, dict):
+            sys.stderr.write("validate-issue-spec error: event JSON must be an object\n")
+            return 1
+        issue_payload = event.get("issue")
+        if issue_payload is None and "pull_request" in event:
+            issue_payload = {"pull_request": event["pull_request"]}
+        if not isinstance(issue_payload, dict):
+            sys.stderr.write("validate-issue-spec error: event JSON is missing an 'issue' object\n")
+            return 1
+
+        cfg = load_review_config(config_path=args.config, trusted_root=args.repo_root)
+        result = evaluate_issue_spec(issue_payload, cfg.issue_spec_gate)
+        api_out: dict[str, object] = {"mutated": False, "label_removed": False, "comment_action": "none", "comment_id": None}
+
+        if not args.dry_run and result.action != "skip":
+            token = os.environ.get("GITHUB_TOKEN", "").strip()
+            repo = (args.repo or (event.get("repository") or {}).get("full_name") or os.environ.get("GITHUB_REPOSITORY") or "").strip()
+            raw_num = issue_payload.get("number")
+            if not token or not repo or not isinstance(raw_num, int) or isinstance(raw_num, bool) or raw_num < 1:
+                sys.stderr.write("validate-issue-spec error: GITHUB_TOKEN, repo, and integer issue number are required\n")
+                return 1
+            api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+            client = GitHubAppClient(repo, token=token, api_base=api_base)
+            api_out = apply_issue_spec_decision(
+                client=client, repo=repo, issue_number=raw_num, result=result, config=cfg.issue_spec_gate
+            )
+
+        print(
+            json.dumps(
+                {
+                    "action": result.action,
+                    "reason": result.reason,
+                    "issue_number": issue_payload.get("number"),
+                    "missing_sections": list(result.missing_sections),
+                    "hollow_sections": list(result.hollow_sections),
+                    "api": api_out,
+                },
+                indent=2,
+            )
+        )
+        return 1 if (result.action == "fail" and not args.exit_zero_on_fail) else 0
 
     return 1
 

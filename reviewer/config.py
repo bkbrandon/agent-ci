@@ -91,6 +91,51 @@ class HarvestConfig(BaseModel):
     output_dir: str = ".agents/skills/pr-code-review/criteria"
 
 
+class IssueSpecSubsectionConfig(BaseModel):
+    """Required subsection definition within the issue specification heading."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    aliases: list[str] = Field(min_length=1)
+
+
+def _default_issue_spec_subsections() -> list[IssueSpecSubsectionConfig]:
+    return [
+        IssueSpecSubsectionConfig(name="Must-Hold Invariants", aliases=["Must-Hold Invariants", "Invariants"]),
+        IssueSpecSubsectionConfig(name="Boundary Cases", aliases=["Boundary Cases", "Edge Cases"]),
+        IssueSpecSubsectionConfig(
+            name="Trusted Assumptions (TCB)", aliases=["Trusted Assumptions (TCB)", "Trusted Assumptions", "TCB"]
+        ),
+        IssueSpecSubsectionConfig(
+            name="Falsifiable Red→Green Witnesses",
+            aliases=[
+                "Falsifiable Red→Green Witnesses",
+                "Falsifiable Red->Green Witnesses",
+                "Red→Green Witnesses",
+                "Red->Green Witnesses",
+                "Witnesses",
+            ],
+        ),
+    ]
+
+
+class IssueSpecGateConfig(BaseModel):
+    """Deterministic zero-LLM issue specification gate settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    ready_label: str = Field(default="agent:ready", min_length=1)
+    exempt_labels: list[str] = Field(
+        default_factory=lambda: ["documentation", "trivial", "question", "wontfix", "duplicate"]
+    )
+    required_heading: str = Field(default="Invariants & Proof Obligations", min_length=1)
+    required_subsections: list[IssueSpecSubsectionConfig] = Field(default_factory=_default_issue_spec_subsections)
+    min_content_chars_per_section: int = Field(default=12, ge=1)
+    remove_ready_label_on_fail: bool = True
+
+
 class ReviewAgentConfig(BaseModel):
     """Top-level configuration parsed from .github/review-agent.yml."""
 
@@ -103,6 +148,7 @@ class ReviewAgentConfig(BaseModel):
     evidence: EvidenceConfig = Field(default_factory=EvidenceConfig)
     merge: MergeConfig = Field(default_factory=MergeConfig)
     harvest: HarvestConfig = Field(default_factory=HarvestConfig)
+    issue_spec_gate: IssueSpecGateConfig = Field(default_factory=IssueSpecGateConfig)
     required_checks: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
