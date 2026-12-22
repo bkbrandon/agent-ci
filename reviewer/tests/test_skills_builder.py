@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import stat
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -342,3 +343,231 @@ def test_proof_based_protocol_propagates_to_compiled_skills(tmp_path: Path) -> N
         "Red→Green",
     ):
         assert marker in workflow_text, f"planner-engineer-workflow missing {marker!r}"
+
+
+def _write_minimal_skill_repo(
+    root: Path,
+    *,
+    body_text: str = "# Demo\n",
+    role_text: str | None = None,
+) -> None:
+    skill_dir = root / "skills" / "demo"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill\n---\n" + body_text,
+        encoding="utf-8",
+    )
+    entry: dict[str, Any] = {"name": "demo", "source_dir": "skills/demo"}
+    if role_text is not None:
+        (skill_dir / "agents").mkdir(exist_ok=True)
+        (root / "criteria-packs").mkdir(exist_ok=True)
+        (skill_dir / "agents" / "base.md").write_text("# Base\n", encoding="utf-8")
+        (skill_dir / "agents" / "role.md").write_text(role_text, encoding="utf-8")
+        (skill_dir / "roster.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "base_engineer_file": "agents/base.md",
+                    "roles": {
+                        "demo-engineer": {
+                            "title": "Demo",
+                            "description": "Demo engineer",
+                            "prompt_file": "agents/role.md",
+                            "include_base": True,
+                            "criteria_packs": [],
+                            "enable_write_tools": True,
+                            "enable_mcp_tools": False,
+                            "enable_subagent_tools": False,
+                            "standalone_skill": {
+                                "name": "demo-standards",
+                                "description": "Demo standalone standards",
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        entry["compile_roster"] = "roster.json"
+        entry["criteria_packs_dir"] = "criteria-packs"
+    (root / "skills" / "manifest.json").write_text(
+        json.dumps({"schema_version": 1, "skills": [entry]}),
+        encoding="utf-8",
+    )
+
+
+def test_resolve_source_commit_valid_and_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unmocked directory outside any git repo degrades cleanly to "unknown".
+    assert builder.resolve_source_commit(tmp_path) == "unknown"
+
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def _fake_ok(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout="0a8b020abcde\n", stderr=""
+        )
+
+    monkeypatch.setattr(builder.subprocess, "run", _fake_ok)
+    assert builder.resolve_source_commit(tmp_path) == "0a8b020abcde"
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert cmd == ["git", "-C", str(tmp_path), "rev-parse", "--short=12", "HEAD"]
+    assert kwargs["timeout"] == 5
+    assert kwargs["check"] is False
+    assert not kwargs.get("shell", False)
+
+    # Non-zero exit (e.g. unborn/empty repo) falls back to "unknown".
+    monkeypatch.setattr(
+        builder.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(
+            args=cmd, returncode=128, stdout="fatal: bad revision\n", stderr=""
+        ),
+    )
+    assert builder.resolve_source_commit(tmp_path) == "unknown"
+
+    # TimeoutExpired and OSError fall back to "unknown".
+    def _raise_timeout(cmd: list[str], **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=5)
+
+    monkeypatch.setattr(builder.subprocess, "run", _raise_timeout)
+    assert builder.resolve_source_commit(tmp_path) == "unknown"
+
+    def _raise_oserror(cmd: list[str], **kwargs: Any) -> Any:
+        raise OSError("git not found")
+
+    monkeypatch.setattr(builder.subprocess, "run", _raise_oserror)
+    assert builder.resolve_source_commit(tmp_path) == "unknown"
+
+    # Malformed / non-hex / uppercase / comment-injection outputs fall back to "unknown".
+    for bad_stdout in (
+        "",
+        "not-a-sha\n",
+        "abc123\n",
+        "0A8B020ABCDE\n",
+        "0a8b020 -->\n",
+        ("a" * 41) + "\n",
+    ):
+        monkeypatch.setattr(
+            builder.subprocess,
+            "run",
+            lambda cmd, out=bad_stdout, **kwargs: subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout=out, stderr=""
+            ),
+        )
+        assert builder.resolve_source_commit(tmp_path) == "unknown"
+
+
+def test_build_skills_stamps_commit_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_sha = builder.resolve_source_commit(REPO_ROOT)
+    assert builder.COMMIT_SHA_RE.fullmatch(real_sha)
+
+    real_out = tmp_path / "real_out"
+    real_summary = builder.build_skills(REPO_ROOT, out_dir=real_out)
+    assert all(item["source_commit"] == real_sha for item in real_summary)
+    go_compiled = (real_out / "agent-roster" / "compiled" / "go-engineer.md").read_text(
+        encoding="utf-8"
+    )
+    assert f"commit={real_sha} -->" in go_compiled
+    go_skill = (real_out / "go-standards" / "SKILL.md").read_text(encoding="utf-8")
+    assert f"commit={real_sha} -->" in go_skill
+
+    # Repo outside git stamps commit=unknown in headers and summary.
+    nogit_root = tmp_path / "nogit"
+    nogit_out = tmp_path / "nogit_out"
+    _write_minimal_skill_repo(nogit_root, role_text="# Role\n")
+    nogit_summary = builder.build_skills(nogit_root, out_dir=nogit_out)
+    assert all(item["source_commit"] == "unknown" for item in nogit_summary)
+    compiled_role = (
+        nogit_out / "demo" / "compiled" / "demo-engineer.md"
+    ).read_text(encoding="utf-8")
+    assert "commit=unknown -->" in compiled_role
+    standalone_md = (nogit_out / "demo-standards" / "SKILL.md").read_text(encoding="utf-8")
+    assert "commit=unknown -->" in standalone_md
+
+    # Direct callers passing an unsafe string cannot break out of the HTML comment.
+    direct = builder.compile_roster_prompts(
+        nogit_root / "skills" / "demo",
+        "roster.json",
+        nogit_root / "criteria-packs",
+        source_commit="bad --> injected",
+    )
+    assert "commit=unknown -->" in direct["demo-engineer"]
+    assert "injected" not in direct["demo-engineer"]
+
+    # Mocked SHA propagates cleanly into headers and summary.
+    monkeypatch.setattr(builder, "resolve_source_commit", lambda _root: "deadbeef1234")
+    mocked_out = tmp_path / "mocked_out"
+    mocked_summary = builder.build_skills(nogit_root, out_dir=mocked_out)
+    assert all(item["source_commit"] == "deadbeef1234" for item in mocked_summary)
+    assert "commit=deadbeef1234 -->" in (
+        mocked_out / "demo" / "compiled" / "demo-engineer.md"
+    ).read_text(encoding="utf-8")
+    assert "commit=deadbeef1234 -->" in (
+        mocked_out / "demo-standards" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+
+
+def test_skill_md_soft_cap_boundaries_and_cli_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+
+    # Exactly 14,000 bytes: no soft-cap warning, exit 0.
+    _write_minimal_skill_repo(repo, body_text="x" * 14_000)
+    summary = builder.build_skills(repo, out_dir=None)
+    assert summary[0]["skill_md_bytes"] == 14_000
+    assert summary[0]["over_soft_cap"] is False
+    assert summary[0]["soft_cap_warnings"] == []
+    assert builder.main(["--repo-root", str(repo), "validate"]) == 0
+    captured = capsys.readouterr()
+    assert "WARNING:" not in captured.err
+
+    # 14,001 bytes: warning emitted on stderr, JSON stdout stays valid, exit 0.
+    _write_minimal_skill_repo(repo, body_text="x" * 14_001)
+    summary = builder.build_skills(repo, out_dir=None)
+    assert summary[0]["skill_md_bytes"] == 14_001
+    assert summary[0]["over_soft_cap"] is True
+    assert len(summary[0]["soft_cap_warnings"]) == 1
+    assert builder.main(["--repo-root", str(repo), "validate", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert "WARNING:" in captured.err
+    assert "14000-byte soft cap" in captured.err
+    parsed = json.loads(captured.out)
+    assert parsed[0]["over_soft_cap"] is True
+    assert len(parsed[0]["soft_cap_warnings"]) == 1
+
+    # Exactly 24,000 bytes: still passes with soft-cap warning.
+    _write_minimal_skill_repo(repo, body_text="x" * 24_000)
+    assert builder.main(["--repo-root", str(repo), "validate"]) == 0
+    assert "WARNING:" in capsys.readouterr().err
+
+    # 24,001 bytes: fails closed above hard cap.
+    _write_minimal_skill_repo(repo, body_text="x" * 24_001)
+    with pytest.raises(builder.SkillBuildError, match="24000-byte limit"):
+        builder.build_skills(repo, out_dir=None)
+    assert builder.main(["--repo-root", str(repo), "validate"]) == 1
+    assert "ERROR:" in capsys.readouterr().err
+
+    # Standalone skill exceeding 14,000 bytes reports warning in both validate and build.
+    _write_minimal_skill_repo(repo, body_text="# Demo\n", role_text="r" * 14_001)
+    for out_dir in (None, tmp_path / "standalone_out"):
+        s_summary = builder.build_skills(repo, out_dir=out_dir)
+        standalone_entry = next(i for i in s_summary if i["name"] == "demo-standards")
+        assert standalone_entry["over_soft_cap"] is True
+        assert len(standalone_entry["soft_cap_warnings"]) == 1
+        assert standalone_entry["skill_md_bytes"] > 14_000
+
+    # Real repo planner-engineer-workflow triggers soft cap without breaking validate.
+    assert builder.main(["--repo-root", str(REPO_ROOT), "validate", "--json"]) == 0
+    real_captured = capsys.readouterr()
+    assert "planner-engineer-workflow" in real_captured.err
+    real_parsed = json.loads(real_captured.out)
+    workflow = next(i for i in real_parsed if i["name"] == "planner-engineer-workflow")
+    assert workflow["over_soft_cap"] is True
+    assert workflow["skill_md_bytes"] > builder.SOFT_SKILL_MD_BYTES
