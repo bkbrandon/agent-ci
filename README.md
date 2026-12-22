@@ -51,7 +51,9 @@ A reusable, security-hardened GitHub Actions platform that composes deterministi
 - **`tools/zero-pii/` & `actions/zero-pii/`** — Zero-dependency standalone Go scanner (`scan`, `hash-token`) and composite GitHub Action emitting SARIF 2.1.0 + `zero-pii.meta.json`.
 - **`criteria-packs/`** — Versioned YAML rubrics (`core`, `go`, `typescript-react`, `python`, `gcp-cloudrun`, `firebase`, `github-actions`, `ux-screenshots`) validated against JSON Schema (`criteria-packs/schemas/`).
 - **`reviewer/`** — Python engine for config validation, SARIF normalization, deterministic risk scoring, Vertex AI Scout→Judge orchestration, and GitHub App check/review publishing.
+- **`skills/`** — Shared, repo-agnostic Remote Antigravity skills (`agent-roster` for delegated subagents, auto-generated direct-coding stack skills `go-standards`/`ts-react-standards`/`python-standards`/`infra-standards`, and `planner-engineer-workflow`) compiled directly against `criteria-packs/`.
 - **`scripts/`** — Multi-repo setup and autonomous bot helpers:
+  - [`build-skills.py`](scripts/build-skills.py) — Zero-dependency validator and assembler that compiles `skills/agent-roster` + standalone stack skills from `criteria-packs/` and bundles `bot-gh`/`upload-pr-screenshot` for Remote Antigravity account sync (`save_skill`/`update_skill`).
   - [`bot-gh`](scripts/bot-gh) — Multi-repo GitHub App wrapper (`gh` + git HTTPS credential helper) with per-repo installation token caching.
   - [`upload-pr-screenshot`](scripts/upload-pr-screenshot) — Uploads UI verification PNGs to an orphan `pr-assets` branch.
   - [`setup-reviewer-wif.sh`](scripts/setup-reviewer-wif.sh) — Provisions shared Vertex-only + optional Secret Manager GCP WIF provider and Service Accounts restricted by repo/owner and workflow ref.

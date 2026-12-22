@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "base_engineer_file": "agents/base-engineer.md",
+  "roles": {
+    "go-engineer": {
+      "title": "Senior Go Engineer",
+      "description": "Autonomous Senior Go Engineer for Go services, CLIs, concurrency, and deterministic table-driven tests.",
+      "prompt_file": "agents/go-engineer.md",
+      "include_base": true,
+      "criteria_packs": ["core", "go"],
+      "enable_write_tools": true,
+      "enable_mcp_tools": false,
+      "enable_subagent_tools": false,
+      "match_packs": ["go"],
+      "match_files": ["go.mod", "**/*.go"],
+      "standalone_skill": {
+        "name": "go-standards",
+        "description": "Shared Go coding, context propagation, bounded I/O, error wrapping, concurrency safety, and table-driven testing standards (synced with agent-ci criteria-packs/go.yaml). Activate before writing, editing, refactoring, or debugging any Go (*.go) code or go.mod files in any repository."
+      }
+    },
+    "ts-react-engineer": {
+      "title": "Senior TypeScript & React Engineer",
+      "description": "Autonomous Senior TypeScript/React Engineer for web apps, hooks, Firebase clients, and Desktop+Mobile UX verification.",
+      "prompt_file": "agents/ts-react-engineer.md",
+      "include_base": true,
+      "criteria_packs": ["core", "typescript-react", "firebase", "ux-screenshots"],
+      "enable_write_tools": true,
+      "enable_mcp_tools": false,
+      "enable_subagent_tools": false,
+      "match_packs": ["typescript-react", "ux-screenshots"],
+      "match_files": ["tsconfig.json", "**/*.ts", "**/*.tsx"],
+      "standalone_skill": {
+        "name": "ts-react-standards",
+        "description": "Shared TypeScript, React hooks/cleanup, Firebase client offline safety, and Desktop+Mobile UX screenshot standards (synced with agent-ci criteria packs). Activate before writing, editing, refactoring, or debugging TypeScript or React (*.ts, *.tsx, frontend UI) code in any repository."
+      }
+    },
+    "python-engineer": {
+      "title": "Senior Python Engineer",
+      "description": "Autonomous Senior Python Engineer for backend services, CLIs, tooling, and deterministic pytest suites.",
+      "prompt_file": "agents/python-engineer.md",
+      "include_base": true,
+      "criteria_packs": ["core", "python"],
+      "enable_write_tools": true,
+      "enable_mcp_tools": false,
+      "enable_subagent_tools": false,
+      "match_packs": ["python"],
+      "match_files": ["pyproject.toml", "requirements.txt", "**/*.py"],
+      "standalone_skill": {
+        "name": "python-standards",
+        "description": "Shared Python exception handling, bounded timeouts, safe subprocess/YAML/path security, and deterministic pytest standards (synced with agent-ci criteria-packs/python.yaml). Activate before writing, editing, refactoring, or debugging Python (*.py) code in any repository."
+      }
+    },
+    "infra-engineer": {
+      "title": "Senior CI/CD & Cloud Infrastructure Engineer",
+      "description": "Autonomous Senior Infra Engineer for zizmor-clean GitHub Actions, Cloud Run scale-to-zero deployments, WIF IAM, and Firestore rules.",
+      "prompt_file": "agents/infra-engineer.md",
+      "include_base": true,
+      "criteria_packs": ["core", "github-actions", "gcp-cloudrun", "firebase"],
+      "enable_write_tools": true,
+      "enable_mcp_tools": false,
+      "enable_subagent_tools": false,
+      "match_packs": ["github-actions", "gcp-cloudrun"],
+      "match_files": [".github/workflows/*.yml", "Dockerfile", "infra/**", "firestore.rules"],
+      "standalone_skill": {
+        "name": "infra-standards",
+        "description": "Shared GitHub Actions (zizmor-clean SHA-pinned workflows), GCP Cloud Run scale-to-zero, keyless WIF IAM, and Firestore security rules standards (synced with agent-ci criteria packs). Activate before writing or editing .github/workflows/*, action.yml, Dockerfiles, Cloud Run/infra configs, or firestore.rules."
+      }
+    },
+    "security-auditor": {
+      "title": "Read-Only Security & Zero-PII Auditor",
+      "description": "Read-only specialist for auditing diffs, workflows, IAM policies, Firestore rules, and Zero-PII hygiene without modifying files.",
+      "prompt_file": "agents/security-auditor.md",
+      "include_base": false,
+      "criteria_packs": ["core", "github-actions", "gcp-cloudrun", "firebase"],
+      "enable_write_tools": false,
+      "enable_mcp_tools": false,
+      "enable_subagent_tools": false,
+      "match_packs": [],
+      "match_files": []
+    },
+    "general-engineer": {
+      "title": "Autonomous Senior Engineer",
+      "description": "Fallback Senior Engineer for documentation, shell scripts, or repository slices without a specialized stack role.",
+      "prompt_file": "agents/general-engineer.md",
+      "include_base": true,
+      "criteria_packs": ["core"],
+      "enable_write_tools": true,
+      "enable_mcp_tools": false,
+      "enable_subagent_tools": false,
+      "match_packs": ["core"],
+      "match_files": []
+    }
+  }
+}
