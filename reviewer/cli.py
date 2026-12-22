@@ -152,12 +152,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_clean = sub.add_parser(
         "cleanup-merged-pr",
-        help="Remove lifecycle labels (e.g. agent:in-review) from issues closed by a merged PR",
+        help="Remove lifecycle labels (e.g. agent:in-review, agent:in-progress) from issues closed by a merged PR",
     )
     p_clean.add_argument("--repo", required=True, help="owner/repo")
     p_clean.add_argument("--pr", required=True, type=int, help="Pull request number")
     p_clean.add_argument("--config", type=Path, default=None)
-    p_clean.add_argument("--labels", default="agent:in-review")
+    p_clean.add_argument("--labels", default="agent:in-review,agent:in-progress")
     p_clean.add_argument("--dry-run", action="store_true")
 
     p_harv = sub.add_parser(
