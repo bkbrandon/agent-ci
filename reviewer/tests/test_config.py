@@ -12,6 +12,7 @@ from reviewer.config import (
     DEFAULT_CONFIG_SCHEMA_PATH,
     ReviewAgentConfig,
     load_review_config,
+    load_review_config_schema,
 )
 
 
@@ -23,7 +24,14 @@ def test_load_review_config_defaults_when_missing(tmp_path: Path) -> None:
     assert cfg.evidence.short_circuit_scanners == ["gitleaks"]
     assert cfg.merge.enabled is True
     assert cfg.merge.merge_method == "squash"
+    assert cfg.merge.cleanup_issue_labels == ["agent:in-review", "agent:in-progress"]
     assert cfg.human_reviewers == []
+
+    schema = load_review_config_schema(DEFAULT_CONFIG_SCHEMA_PATH)
+    assert schema["properties"]["merge"]["properties"]["cleanup_issue_labels"]["default"] == [
+        "agent:in-review",
+        "agent:in-progress",
+    ]
 
     with pytest.raises(FileNotFoundError):
         load_review_config(tmp_path / "missing.yml", require_exists=True)

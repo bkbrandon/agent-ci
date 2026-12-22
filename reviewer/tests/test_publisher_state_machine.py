@@ -864,6 +864,34 @@ def test_cleanup_merged_pr_issues_handles_multiple_labels_and_404() -> None:
     }
 
 
+def test_cleanup_merged_pr_cli_strips_both_default_labels(monkeypatch: Any, tmp_path: Any) -> None:
+    from reviewer import cli as reviewer_cli
+
+    client = FakeAgentMergeClient(
+        pr_data={"number": 82, "merged": True, "body": "Closes #15"},
+    )
+    monkeypatch.setattr(GitHubAppClient, "agent_from_env", classmethod(lambda cls, repo: client))
+
+    expected_paths = [
+        f"/repos/{SAMPLE_REPO}/issues/15/labels/agent%3Ain-review",
+        f"/repos/{SAMPLE_REPO}/issues/15/labels/agent%3Ain-progress",
+    ]
+    rc = reviewer_cli.main(["cleanup-merged-pr", "--repo", SAMPLE_REPO, "--pr", "82"])
+    assert rc == 0
+    assert client.deleted_paths == expected_paths
+
+    # Also verify when a config file exists without specifying cleanup_issue_labels
+    cfg_path = tmp_path / "review-agent.yml"
+    cfg_path.write_text("merge:\n  enabled: true\n", encoding="utf-8")
+    client.deleted_paths.clear()
+
+    rc_cfg = reviewer_cli.main(
+        ["cleanup-merged-pr", "--repo", SAMPLE_REPO, "--pr", "82", "--config", str(cfg_path)]
+    )
+    assert rc_cfg == 0
+    assert client.deleted_paths == expected_paths
+
+
 def test_publish_review_decision_replies_in_thread_and_records_reopen_ids() -> None:
     sha = "sha_round2"
     verdict = PRReviewVerdict(

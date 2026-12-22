@@ -32,6 +32,8 @@ jobs:
       go_version: '1.24'
       enable_zero_pii: true
       zero_pii_enforcement: 'blocking'
+      zero_pii_binary_version: 'v0.1.0'
+      zero_pii_binary_sha256: '288067b40ad5b1f68d63a34a2dd273adcde71964e9f5809953cc21c5b5812af8'
       engine_repo: 'bkbrandon/agent-ci'
       engine_ref: 'main'
 

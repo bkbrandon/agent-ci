@@ -78,7 +78,7 @@ class MergeConfig(BaseModel):
     allowed_base_refs: list[str] = Field(default_factory=list)
     merge_method: Literal["squash", "merge", "rebase"] = "squash"
     cleanup_issue_labels: list[str] = Field(
-        default_factory=lambda: ["agent:in-review"]
+        default_factory=lambda: ["agent:in-review", "agent:in-progress"]
     )
 
 
