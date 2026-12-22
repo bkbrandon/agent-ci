@@ -289,3 +289,55 @@ def test_rejects_standalone_skill_name_collision(tmp_path: Path) -> None:
     )
     with pytest.raises(builder.SkillBuildError, match="collides with existing skill"):
         builder.build_skills(tmp_path, out_dir=None)
+
+
+def test_proof_based_protocol_propagates_to_compiled_skills(tmp_path: Path) -> None:
+    builder.build_skills(REPO_ROOT, out_dir=tmp_path)
+
+    write_roles = (
+        "general-engineer",
+        "go-engineer",
+        "infra-engineer",
+        "python-engineer",
+        "ts-react-engineer",
+    )
+    for role in write_roles:
+        compiled = (tmp_path / "agent-roster" / "compiled" / f"{role}.md").read_text(
+            encoding="utf-8"
+        )
+        for marker in (
+            "## Invariants & Proof Obligations",
+            "Falsifiable Witness Rule",
+            "Anti-Gaming Invariant",
+            "Invariants & witnesses",
+            "`specs/`",
+        ):
+            assert marker in compiled, f"{role} missing {marker!r}"
+
+    auditor = (
+        tmp_path / "agent-roster" / "compiled" / "security-auditor.md"
+    ).read_text(encoding="utf-8")
+    assert "Anti-Gaming & Verification Gaps" in auditor
+    assert "`specs/`" in auditor
+    assert "Falsifiable Witness Rule" not in auditor
+
+    expected_stack_markers = {
+        "python-standards": ("Hypothesis", "CrossHair", ".hypothesis/"),
+        "go-standards": ("testing.F", "rapid"),
+        "ts-react-standards": ("fast-check",),
+    }
+    for skill_name, markers in expected_stack_markers.items():
+        skill_text = (tmp_path / skill_name / "SKILL.md").read_text(encoding="utf-8")
+        for marker in markers:
+            assert marker in skill_text, f"{skill_name} missing {marker!r}"
+
+    workflow_text = (
+        tmp_path / "planner-engineer-workflow" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "## Invariants & Proof Obligations",
+        "Pre-Dispatch Spec Red-Team",
+        "`specs/`",
+        "Red→Green",
+    ):
+        assert marker in workflow_text, f"planner-engineer-workflow missing {marker!r}"
