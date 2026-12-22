@@ -142,6 +142,24 @@ def test_codeowners_path_forces_high_risk_and_human_review() -> None:
     assert dec.requires_human_review is True
 
 
+def test_codeowners_dotdir_path_preserves_leading_dot() -> None:
+    det = compute_deterministic_risk(
+        changed_files=[".github/workflows/ci.yml", "./.github/review-agent.yml"],
+        stats=DiffStats(
+            files_changed=2,
+            non_test_files_changed=2,
+            non_test_loc_changed=4,
+        ),
+        codeowners_patterns=["/.github/"],
+    )
+    assert det.touches_codeowners is True
+    assert det.codeowners_matched_paths == [
+        ".github/review-agent.yml",
+        ".github/workflows/ci.yml",
+    ]
+    assert det.floor_score >= 75
+
+
 def test_blocking_finding_forces_request_changes() -> None:
     diff_map = parse_unified_diff(
         "diff --git a/api/internal/svc/chat.go b/api/internal/svc/chat.go\n"

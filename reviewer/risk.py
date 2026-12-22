@@ -43,9 +43,20 @@ def load_codeowners_patterns(
     return patterns or fallback
 
 
+def _strip_rel_prefix(raw_path: str) -> str:
+    """Strip leading './' and '/' prefixes without removing dots from dotfiles/dotdirs."""
+    clean = raw_path.strip()
+    while clean.startswith("./") or clean.startswith("/"):
+        clean = clean[2:] if clean.startswith("./") else clean[1:]
+    return clean
+
+
 def _matches_codeowners_pattern(rel_path: str, pattern: str) -> bool:
     """Match a POSIX relative path against a GitHub CODEOWNERS pattern."""
-    clean_path = PurePosixPath(rel_path.lstrip("./")).as_posix()
+    raw_clean = _strip_rel_prefix(rel_path)
+    if not raw_clean or raw_clean == ".":
+        return False
+    clean_path = PurePosixPath(raw_clean).as_posix()
     pat = pattern.strip()
     anchored = pat.startswith("/")
     if anchored:
@@ -64,8 +75,8 @@ def _matches_codeowners_pattern(rel_path: str, pattern: str) -> bool:
 
 
 def _matches_contract_path(rel_path: str, pattern: str) -> bool:
-    pat = pattern.strip().lstrip("./")
-    if not pat:
+    pat = _strip_rel_prefix(pattern)
+    if not pat or pat == ".":
         return False
     if "*" in pat or "?" in pat:
         return matches_glob(rel_path, pat)
@@ -90,7 +101,11 @@ def compute_deterministic_risk(
     ev_cfg = evidence_config or EvidenceConfig()
 
     norm_files = sorted(
-        {PurePosixPath(p.lstrip("./")).as_posix() for p in changed_files if p}
+        {
+            PurePosixPath(clean).as_posix()
+            for p in changed_files
+            if p and (clean := _strip_rel_prefix(p)) and clean != "."
+        }
     )
     fallback = cfg.default_codeowners_fallback or list(DEFAULT_CODEOWNERS_FALLBACK)
     patterns = list(codeowners_patterns) if codeowners_patterns is not None else fallback

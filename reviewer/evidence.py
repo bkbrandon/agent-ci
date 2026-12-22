@@ -69,8 +69,9 @@ def _normalize_repo_path(raw_uri: str | None, *, path_prefix: str = "") -> str:
     uri = (raw_uri or "").strip()
     if uri.startswith("file://"):
         uri = uri[7:]
-    uri = uri.lstrip("./")
-    if not uri:
+    while uri.startswith("./") or uri.startswith("/"):
+        uri = uri[2:] if uri.startswith("./") else uri[1:]
+    if not uri or uri == ".":
         return ""
     p = PurePosixPath(uri)
     if p.is_absolute():
