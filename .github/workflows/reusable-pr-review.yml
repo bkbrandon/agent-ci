@@ -283,16 +283,31 @@ jobs:
             key:${{ inputs.reviewer_key_gcp_secret }}
 
       - name: Set up Python 3.12
+        id: setup_python
         if: ${{ steps.cfg.outputs.configured == 'true' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: engine/reviewer/requirements.txt
 
-      - name: Install reviewer dependencies
+      - name: Cache reviewer Python virtualenv
+        id: venv_cache
         if: ${{ steps.cfg.outputs.configured == 'true' }}
-        run: pip install --disable-pip-version-check -r engine/reviewer/requirements.txt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/reviewer-venv
+          key: reviewer-venv-full-${{ runner.os }}-${{ runner.arch }}-py${{ steps.setup_python.outputs.python-version }}-${{ hashFiles('engine/reviewer/requirements.txt') }}
+
+      - name: Ensure reviewer Python virtualenv
+        if: ${{ steps.cfg.outputs.configured == 'true' }}
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+          VENV_PY="${RUNNER_TEMP}/reviewer-venv/bin/python"
+          if [[ ! -x "${VENV_PY}" ]] || ! "${VENV_PY}" -c "import pydantic, yaml, jsonschema, google.antigravity" >/dev/null 2>&1; then
+            rm -rf "${RUNNER_TEMP}/reviewer-venv"
+            python -m venv "${RUNNER_TEMP}/reviewer-venv"
+            "${VENV_PY}" -m pip install --disable-pip-version-check --no-cache-dir -r engine/reviewer/requirements.txt
+          fi
 
       - name: Execute Staged Antigravity PR Code Review
         if: ${{ steps.cfg.outputs.configured == 'true' }}
@@ -327,7 +342,7 @@ jobs:
           if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
             args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
           fi
-          python "${args[@]}"
+          "${RUNNER_TEMP}/reviewer-venv/bin/python" "${args[@]}"
 
       - name: Write Review Job Summary
         if: always()
@@ -377,7 +392,7 @@ jobs:
           if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
             args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
           fi
-          python "${args[@]}"
+          "${RUNNER_TEMP}/reviewer-venv/bin/python" "${args[@]}"
           if [[ -f "${RUNNER_TEMP}/fast_track_merge.json" ]]; then
             {
               echo "### PR #${PR_NUMBER} Fast-Track Merge Result"
@@ -479,12 +494,31 @@ jobs:
             key:${{ inputs.reviewer_key_gcp_secret }}
 
       - name: Set up Python 3.12
+        id: setup_python
         if: ${{ steps.cfg.outputs.app_configured == 'true' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: engine/reviewer/requirements.txt
+
+      - name: Cache reviewer Python virtualenv
+        id: venv_cache
+        if: ${{ steps.cfg.outputs.app_configured == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/reviewer-venv
+          key: reviewer-venv-lite-${{ runner.os }}-${{ runner.arch }}-py${{ steps.setup_python.outputs.python-version }}-${{ hashFiles('engine/reviewer/requirements.txt') }}
+
+      - name: Ensure reviewer Python virtualenv
+        if: ${{ steps.cfg.outputs.app_configured == 'true' }}
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+          VENV_PY="${RUNNER_TEMP}/reviewer-venv/bin/python"
+          if [[ ! -x "${VENV_PY}" ]] || ! "${VENV_PY}" -c "import pydantic, yaml, jsonschema" >/dev/null 2>&1; then
+            rm -rf "${RUNNER_TEMP}/reviewer-venv"
+            python -m venv "${RUNNER_TEMP}/reviewer-venv"
+            "${VENV_PY}" -m pip install --disable-pip-version-check --no-cache-dir "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
+          fi
 
       - name: Sync human approval to code-review-agent check
         if: ${{ steps.cfg.outputs.app_configured == 'true' }}
@@ -493,7 +527,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REVIEWER_GH_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_GH_APP_PRIVATE_KEY || steps.reviewer_secret.outputs.key }}
         run: |
-          python -m pip install --disable-pip-version-check "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
           args=(
             -m reviewer.cli sync-human-approval
             --repo "${GITHUB_REPOSITORY}"
@@ -506,7 +539,7 @@ jobs:
           if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
             args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
           fi
-          python "${args[@]}"
+          "${RUNNER_TEMP}/reviewer-venv/bin/python" "${args[@]}"
 
       - name: Authenticate to Google Cloud for Engineer key (Inline Fast-Track Merge)
         if: ${{ success() && inputs.enable_fast_track_merge && steps.cfg.outputs.app_configured == 'true' && steps.cfg.outputs.agent_configured == 'true' && steps.cfg.outputs.use_gcp_agent_secret == 'true' }}
@@ -544,7 +577,7 @@ jobs:
           if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
             args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
           fi
-          python "${args[@]}"
+          "${RUNNER_TEMP}/reviewer-venv/bin/python" "${args[@]}"
           if [[ -f "${RUNNER_TEMP}/fast_track_merge.json" ]]; then
             {
               echo "### PR #${PR_NUMBER} Fast-Track Merge Result"
@@ -634,12 +667,31 @@ jobs:
             key:${{ inputs.agent_key_gcp_secret }}
 
       - name: Set up Python 3.12
+        id: setup_python
         if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: engine/reviewer/requirements.txt
+
+      - name: Cache reviewer Python virtualenv
+        id: venv_cache
+        if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/reviewer-venv
+          key: reviewer-venv-lite-${{ runner.os }}-${{ runner.arch }}-py${{ steps.setup_python.outputs.python-version }}-${{ hashFiles('engine/reviewer/requirements.txt') }}
+
+      - name: Ensure reviewer Python virtualenv
+        if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+          VENV_PY="${RUNNER_TEMP}/reviewer-venv/bin/python"
+          if [[ ! -x "${VENV_PY}" ]] || ! "${VENV_PY}" -c "import pydantic, yaml, jsonschema" >/dev/null 2>&1; then
+            rm -rf "${RUNNER_TEMP}/reviewer-venv"
+            python -m venv "${RUNNER_TEMP}/reviewer-venv"
+            "${VENV_PY}" -m pip install --disable-pip-version-check --no-cache-dir "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
+          fi
 
       - name: Run zero-LLM fast-track squash-merge
         if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
@@ -647,7 +699,6 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/engine
           AGENT_GH_APP_PRIVATE_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY || steps.agent_secret.outputs.key }}
         run: |
-          python -m pip install --disable-pip-version-check "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
           args=(
             -m reviewer.cli fast-track-merge
             --repo "${GITHUB_REPOSITORY}"
@@ -661,7 +712,7 @@ jobs:
           if [[ -n "${HUMAN_REVIEWER_LOGIN}" ]]; then
             args+=(--human-logins "${HUMAN_REVIEWER_LOGIN}")
           fi
-          python "${args[@]}"
+          "${RUNNER_TEMP}/reviewer-venv/bin/python" "${args[@]}"
           if [[ -f "${RUNNER_TEMP}/fast_track_merge.json" ]]; then
             {
               echo "### PR #${PR_NUMBER} Fast-Track Merge Result"
@@ -743,12 +794,31 @@ jobs:
             key:${{ inputs.agent_key_gcp_secret }}
 
       - name: Set up Python 3.12
+        id: setup_python
         if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: engine/reviewer/requirements.txt
+
+      - name: Cache reviewer Python virtualenv
+        id: venv_cache
+        if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/reviewer-venv
+          key: reviewer-venv-lite-${{ runner.os }}-${{ runner.arch }}-py${{ steps.setup_python.outputs.python-version }}-${{ hashFiles('engine/reviewer/requirements.txt') }}
+
+      - name: Ensure reviewer Python virtualenv
+        if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+          VENV_PY="${RUNNER_TEMP}/reviewer-venv/bin/python"
+          if [[ ! -x "${VENV_PY}" ]] || ! "${VENV_PY}" -c "import pydantic, yaml, jsonschema" >/dev/null 2>&1; then
+            rm -rf "${RUNNER_TEMP}/reviewer-venv"
+            python -m venv "${RUNNER_TEMP}/reviewer-venv"
+            "${VENV_PY}" -m pip install --disable-pip-version-check --no-cache-dir "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
+          fi
 
       - name: Remove lifecycle labels from closed linked issues
         if: ${{ steps.cfg.outputs.agent_configured == 'true' }}
@@ -757,7 +827,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           AGENT_GH_APP_PRIVATE_KEY: ${{ secrets.AGENT_GH_APP_PRIVATE_KEY || steps.agent_secret.outputs.key }}
         run: |
-          python -m pip install --disable-pip-version-check "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
           args=(
             -m reviewer.cli cleanup-merged-pr
             --repo "${GITHUB_REPOSITORY}"
@@ -766,4 +835,4 @@ jobs:
           if [[ -f "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}" ]]; then
             args+=(--config "${GITHUB_WORKSPACE}/trusted-repo/${CONFIG_REL_PATH}")
           fi
-          python "${args[@]}"
+          "${RUNNER_TEMP}/reviewer-venv/bin/python" "${args[@]}"
