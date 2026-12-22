@@ -1311,10 +1311,14 @@ async def execute_pr_review(
         if dry_run:
             publish_res: dict[str, Any] = {"dry_run": True}
         else:
+            try:
+                latest_reviews = client.list_pull_reviews(pr_number)
+            except RuntimeError:
+                latest_reviews = reviews
             publish_res = publish_review_decision(
                 client=client,
                 pr_data=pr_data,
-                reviews=reviews,
+                reviews=latest_reviews,
                 open_bot_threads=open_bot_threads,
                 verdict=verdict,
                 decision=decision,

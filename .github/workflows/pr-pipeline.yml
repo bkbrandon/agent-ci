@@ -11,8 +11,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: pr-pipeline-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
-  cancel-in-progress: true
+  group: pr-pipeline-${{ (github.event_name == 'pull_request' && github.event.action != 'closed') && 'pr' || 'event' }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 jobs:
   security:
