@@ -1,0 +1,5 @@
+# Dev and proof-based verification dependencies (CI / local testing only).
+# Runtime Stage 3 PR review installs reviewer/requirements.txt directly.
+-r requirements.txt
+hypothesis>=6.112,<7.0
+crosshair-tool>=0.0.90,<1.0

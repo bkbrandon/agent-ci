@@ -7,7 +7,7 @@ from pathlib import Path
 
 from reviewer.config import EvidenceConfig
 from reviewer.diff_mapper import parse_unified_diff
-from reviewer.evidence import load_evidence_dir
+from reviewer.evidence import _normalize_repo_path, load_evidence_dir
 
 
 SAMPLE_DIFF = """diff --git a/src/app.py b/src/app.py
@@ -177,3 +177,11 @@ def test_evidence_loader_blocks_path_traversal_and_truncates_large_bundles(
     noisy_rep = next(r for r in ev.scanners if r.scanner == "noisy")
     assert noisy_rep.findings_count == 40
     assert noisy_rep.enforcement == "advisory"
+
+
+def test_normalize_repo_path_preserves_dotdirs() -> None:
+    assert _normalize_repo_path(".github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert _normalize_repo_path("./.github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert _normalize_repo_path("file:///.github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert _normalize_repo_path(".") == ""
+
