@@ -26,6 +26,8 @@ risk:
     - tools/zero-pii/
     - actions/
     - scripts/
+    - skills/
+    - evals/
 
 criteria:
   packs:
