@@ -126,16 +126,17 @@ func TestRunErrorAndCleanPaths(t *testing.T) {
 	outFile := filepath.Join(tmp, "report.sarif")
 
 	cases := []struct {
-		name     string
-		args     []string
-		stdin    string
-		wantCode int
+		name           string
+		args           []string
+		stdin          string
+		wantCode       int
+		wantStdoutPart string
 	}{
 		{name: "no args shows usage", args: nil, wantCode: 0},
 		{name: "help flag", args: []string{"--help"}, wantCode: 0},
 		{name: "unknown subcommand", args: []string{"bogus"}, wantCode: 2},
 		{name: "hash-token empty stdin", args: []string{"hash-token"}, stdin: "   \n", wantCode: 2},
-		{name: "scan clean repo text", args: []string{"scan", "--root", tmp, "--config", filepath.Join(tmp, "clean.txt")}, wantCode: 2},
+		{name: "scan clean repo text", args: []string{"scan", "--root", tmp, "--format", "text"}, wantCode: 0, wantStdoutPart: "Zero-PII scan clean: 0 violation(s)."},
 		{name: "scan malformed config", args: []string{"scan", "--root", tmp, "--config", badConfig}, wantCode: 2},
 		{name: "scan unsupported format", args: []string{"scan", "--root", tmp, "--format", "xml"}, wantCode: 2},
 		{name: "scan clean repo sarif out file", args: []string{"scan", "--root", tmp, "--format", "sarif", "--out", outFile}, wantCode: 0},
@@ -147,6 +148,9 @@ func TestRunErrorAndCleanPaths(t *testing.T) {
 			code := run(tc.args, strings.NewReader(tc.stdin), &stdout, &stderr)
 			if code != tc.wantCode {
 				t.Fatalf("run(%v) = %d, want %d (stdout=%q stderr=%q)", tc.args, code, tc.wantCode, stdout.String(), stderr.String())
+			}
+			if tc.wantStdoutPart != "" && !strings.Contains(stdout.String(), tc.wantStdoutPart) {
+				t.Fatalf("run(%v) stdout = %q, want substring %q", tc.args, stdout.String(), tc.wantStdoutPart)
 			}
 		})
 	}

@@ -162,6 +162,7 @@ func FuzzScanContent(f *testing.F) {
 	f.Add("image.png", []byte("zephyrustoken"))
 	f.Add("go.sum", []byte("zephyrustoken"))
 	f.Add(".github/workflows/ci.yml", []byte("user@example.com\n"))
+	f.Add("src/config.txt", []byte("contact = 'a"+"@"+"zephyrustoken.com'\n"))
 	f.Add("", []byte("line1\rline2\r\nline3"))
 
 	sc, syntheticBlockedToken := newFuzzScanner(f)
@@ -213,14 +214,31 @@ func FuzzScanContent(f *testing.F) {
 		}
 		assertValidSARIF(t, violations, sarifBytes)
 
-		if !strings.Contains(strings.ToLower(relPath), syntheticBlockedToken) {
-			for _, v := range violations {
-				if v.Kind == ViolationBlockedPersonalToken && strings.Contains(strings.ToLower(string(sarifBytes)), syntheticBlockedToken) {
-					t.Fatalf("SARIF output leaked blocked token %q", syntheticBlockedToken)
-				}
-			}
-		}
+		assertBlockedTokenSARIFNoLeak(t, relPath, violations, syntheticBlockedToken)
 	})
+}
+
+func assertBlockedTokenSARIFNoLeak(t *testing.T, relPath string, violations []Violation, syntheticBlockedToken string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(relPath), syntheticBlockedToken) {
+		return
+	}
+	var blockedOnly []Violation
+	for _, v := range violations {
+		if v.Kind == ViolationBlockedPersonalToken {
+			blockedOnly = append(blockedOnly, v)
+		}
+	}
+	if len(blockedOnly) == 0 {
+		return
+	}
+	blockedSARIF, err := ToSARIF(blockedOnly)
+	if err != nil {
+		t.Fatalf("ToSARIF(blockedOnly) failed: %v", err)
+	}
+	if strings.Contains(strings.ToLower(string(blockedSARIF)), syntheticBlockedToken) {
+		t.Fatalf("SARIF output for blocked-token violations leaked raw token %q", syntheticBlockedToken)
+	}
 }
 
 func FuzzLoadConfigJSON(f *testing.F) {
@@ -490,4 +508,34 @@ func TestScanContentLongLineDoesNotTruncate(t *testing.T) {
 	if !foundLine2Email {
 		t.Fatalf("expected disallowed email violation on line 2 after >2 MiB line 1, got: %v", violations)
 	}
+}
+
+func TestScanContentBlockedTokenInDisallowedEmailDomain(t *testing.T) {
+	sc, syntheticBlockedToken := newFuzzScanner(t)
+
+	// Disallowed email whose domain contains the blocked token triggers both
+	// ViolationDisallowedEmail (which intentionally preserves the domain) and
+	// ViolationBlockedPersonalToken (which must not leak the raw token).
+	content := []byte("contact = 'a" + "@" + syntheticBlockedToken + ".com'\n")
+	violations := sc.ScanContent("src/config.txt", content)
+
+	var foundEmail, foundBlocked bool
+	for _, v := range violations {
+		if v.Kind == ViolationDisallowedEmail {
+			foundEmail = true
+		}
+		if v.Kind == ViolationBlockedPersonalToken {
+			foundBlocked = true
+		}
+	}
+	if !foundEmail || !foundBlocked {
+		t.Fatalf("expected both disallowed_email and blocked_personal_token violations, got: %v", violations)
+	}
+
+	sarifBytes, err := ToSARIF(violations)
+	if err != nil {
+		t.Fatalf("ToSARIF failed: %v", err)
+	}
+	assertValidSARIF(t, violations, sarifBytes)
+	assertBlockedTokenSARIFNoLeak(t, "src/config.txt", violations, syntheticBlockedToken)
 }
