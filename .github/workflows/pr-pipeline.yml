@@ -13,10 +13,10 @@ permissions: {}
 concurrency:
   group: >-
     pr-pipeline-${{
-      github.event_name == 'pull_request' && github.event.action == 'closed' && 'cleanup' ||
+      github.event_name == 'pull_request' && github.event.action != 'closed' && 'review' ||
+      github.event_name == 'pull_request' && 'cleanup' ||
       github.event_name == 'pull_request_review' && 'approval' ||
-      github.event_name == 'issue_comment' && 'command' ||
-      'review'
+      'command'
     }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
