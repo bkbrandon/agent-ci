@@ -92,6 +92,7 @@ jobs:
   harvest:
     name: Collect & Refresh Review Criteria
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: ${{ inputs.gcp_project_id != '' && inputs.wif_reviewer_provider != '' && inputs.wif_reviewer_service_account != '' }}
     permissions:
       contents: read
@@ -163,9 +164,7 @@ jobs:
           cache-dependency-path: engine/reviewer/requirements.txt
 
       - name: Install reviewer dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r engine/reviewer/requirements.txt
+        run: pip install --disable-pip-version-check -r engine/reviewer/requirements.txt
 
       - name: Run Criteria Harvester
         env:
