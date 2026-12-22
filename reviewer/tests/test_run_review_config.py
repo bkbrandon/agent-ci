@@ -786,3 +786,132 @@ def test_build_short_circuit_verdict_synthesizes_blocking_findings() -> None:
     assert verdict.findings[0].path == "src/auth.py"
     assert verdict.findings[0].severity == "blocking"
     assert "Potential secret detected (redacted)" in verdict.findings[0].body
+
+
+def test_execute_pr_review_refreshes_reviews_before_publishing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mid-flight human approvals submitted during LLM review must be honored before publishing."""
+    from reviewer import run_review as rr
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    (repo_dir / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+    initial_reviews: list[dict[str, Any]] = []
+    midflight_approval = [
+        {
+            "id": 99,
+            "state": "APPROVED",
+            "commit_id": "abc123",
+            "user": {"login": "octo-reviewer"},
+            "body": "",
+        }
+    ]
+    published_reviews_seen: list[list[dict[str, Any]]] = []
+
+    class FakeClient:
+        reviewer_login = "code-review-agent[bot]"
+
+        def __init__(self, fail_refresh: bool = False) -> None:
+            self.fail_refresh = fail_refresh
+            self.review_calls = 0
+
+        def get_pull_request(self, pr_number: int) -> dict[str, Any]:
+            return {
+                "number": pr_number,
+                "title": "Test PR",
+                "body": "Body",
+                "user": {"login": "bot[bot]"},
+                "head": {"sha": "abc123", "ref": "feat/demo"},
+                "base": {"sha": "base00", "ref": "main"},
+                "labels": [],
+            }
+
+        def create_in_progress_check_run(
+            self, head_sha: str, details_url: str | None = None
+        ) -> int:
+            return 42
+
+        def list_pull_files(self, pr_number: int) -> list[dict[str, Any]]:
+            return [{"filename": "README.md"}]
+
+        def list_pull_reviews(self, pr_number: int) -> list[dict[str, Any]]:
+            self.review_calls += 1
+            if self.review_calls == 1:
+                return initial_reviews
+            if self.fail_refresh:
+                raise RuntimeError("transient GitHub API failure")
+            return midflight_approval
+
+        def list_review_threads(self, pr_number: int) -> list[dict[str, Any]]:
+            return []
+
+    sample_verdict = PRReviewVerdict(
+        verdict="APPROVE",
+        summary_bluf="All checks and docs look good.",
+        criteria_checked=[],
+        test_assessment=TestAssessment(adequate=True, summary="Docs only"),
+        risk_assessment=RiskAssessment(
+            score=60,
+            level="medium",
+            requires_human_review=True,
+            rationale="Simulated medium risk",
+        ),
+        findings=[],
+    )
+
+    async def fake_orchestrate(**kwargs: Any) -> tuple[PRReviewVerdict, dict[str, Any]]:
+        return sample_verdict, {"mode": "scout_only"}
+
+    def fake_publish(**kwargs: Any) -> dict[str, Any]:
+        published_reviews_seen.append(list(kwargs["reviews"]))
+        return {"ok": True}
+
+    monkeypatch.setattr(rr, "run_git_diff", lambda *a, **k: "")
+    monkeypatch.setattr(rr, "orchestrate_scout_and_judge", fake_orchestrate)
+    monkeypatch.setattr(rr, "publish_review_decision", fake_publish)
+
+    # 1. Successful refresh passes mid-flight human approval to publish_review_decision
+    ok_client = FakeClient(fail_refresh=False)
+    monkeypatch.setattr(rr.GitHubAppClient, "from_env", classmethod(lambda cls, repo: ok_client))
+    asyncio.run(
+        rr.execute_pr_review(
+            repo="example/sample-repo",
+            pr_number=7,
+            pr_workspace=repo_dir,
+            human_logins=("octo-reviewer",),
+        )
+    )
+    assert ok_client.review_calls == 2
+    assert published_reviews_seen[-1] == midflight_approval
+
+    # 2. Transient RuntimeError during refresh falls back cleanly to initial reviews
+    err_client = FakeClient(fail_refresh=True)
+    monkeypatch.setattr(rr.GitHubAppClient, "from_env", classmethod(lambda cls, repo: err_client))
+    asyncio.run(
+        rr.execute_pr_review(
+            repo="example/sample-repo",
+            pr_number=7,
+            pr_workspace=repo_dir,
+            human_logins=("octo-reviewer",),
+        )
+    )
+    assert err_client.review_calls == 2
+    assert published_reviews_seen[-1] == initial_reviews
+
+
+def test_pr_pipeline_concurrency_does_not_cancel_on_review_or_comment_events() -> None:
+    """Both dogfood and example pr-pipeline workflows must isolate PR reviews from approval/comment events."""
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    for rel in (".github/workflows/pr-pipeline.yml", "examples/pr-pipeline.yml"):
+        wf = yaml.safe_load((repo_root / rel).read_text(encoding="utf-8"))
+        conc = wf["concurrency"]
+        group = str(conc["group"])
+        cancel = conc["cancel-in-progress"]
+        assert "pull_request" in group and "action != 'closed'" in group
+        assert cancel is not True
+        assert "pull_request" in str(cancel) and "action != 'closed'" in str(cancel)
+
