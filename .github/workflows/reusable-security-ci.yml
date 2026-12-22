@@ -63,6 +63,16 @@ on:
         type: string
         required: false
         default: 'blocking'
+      zero_pii_binary_version:
+        description: 'Optional pinned release version (e.g. v1.0.0) of prebuilt Linux amd64 zero-pii binary (requires zero_pii_binary_sha256)'
+        type: string
+        required: false
+        default: ''
+      zero_pii_binary_sha256:
+        description: 'Required 64-char lowercase hex SHA-256 checksum for zero_pii_binary_version'
+        type: string
+        required: false
+        default: ''
       engine_repo:
         description: 'Shared platform repo hosting tools/zero-pii'
         type: string
@@ -719,7 +729,7 @@ jobs:
           echo "failed=${failed}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout engine repository for Zero-PII
-        if: ${{ inputs.enable_zero_pii }}
+        if: ${{ inputs.enable_zero_pii && !(inputs.zero_pii_binary_version != '' && inputs.zero_pii_binary_sha256 != '' && runner.os == 'Linux' && runner.arch == 'X64') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.engine_repo }}
@@ -728,7 +738,7 @@ jobs:
           persist-credentials: false
 
       - name: Stage Zero-PII engine outside target workspace
-        if: ${{ inputs.enable_zero_pii }}
+        if: ${{ inputs.enable_zero_pii && !(inputs.zero_pii_binary_version != '' && inputs.zero_pii_binary_sha256 != '' && runner.os == 'Linux' && runner.arch == 'X64') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -751,6 +761,9 @@ jobs:
           blocked-digests: ${{ secrets.ZERO_PII_BLOCKED_DIGESTS }}
           token-salt: ${{ secrets.ZERO_PII_SALT }}
           skip-setup-go: ${{ steps.scope.outputs.run_go == 'true' }}
+          binary-version: ${{ inputs.zero_pii_binary_version }}
+          binary-sha256: ${{ inputs.zero_pii_binary_sha256 }}
+          binary-repo: ${{ inputs.engine_repo }}
 
       - name: Upload consolidated security evidence artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
