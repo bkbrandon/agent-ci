@@ -22,6 +22,10 @@
           "executable": true
         }
       ]
+    },
+    {
+      "name": "zero-pii-release",
+      "source_dir": "skills/zero-pii-release"
     }
   ]
 }

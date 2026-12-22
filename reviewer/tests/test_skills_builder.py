@@ -35,6 +35,7 @@ def test_validate_repo_skills_manifest_succeeds() -> None:
         "planner-engineer-workflow",
         "python-standards",
         "ts-react-standards",
+        "zero-pii-release",
     }
 
     roster_entry = next(i for i in summary if i["name"] == "agent-roster")
@@ -50,7 +51,7 @@ def test_validate_repo_skills_manifest_succeeds() -> None:
 
 def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> None:
     summary = builder.build_skills(REPO_ROOT, out_dir=tmp_path)
-    assert len(summary) == 6
+    assert len(summary) == 7
 
     # 1. Verify agent-roster compiled go-engineer merges base + role + criteria-packs/go.yaml
     go_compiled = (tmp_path / "agent-roster" / "compiled" / "go-engineer.md").read_text(
