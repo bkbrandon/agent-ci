@@ -12,7 +12,11 @@
       "enable_mcp_tools": false,
       "enable_subagent_tools": false,
       "match_packs": ["go"],
-      "match_files": ["go.mod", "**/*.go"]
+      "match_files": ["go.mod", "**/*.go"],
+      "standalone_skill": {
+        "name": "go-standards",
+        "description": "Shared Go coding, context propagation, bounded I/O, error wrapping, concurrency safety, and table-driven testing standards (synced with agent-ci criteria-packs/go.yaml). Activate before writing, editing, refactoring, or debugging any Go (*.go) code or go.mod files in any repository."
+      }
     },
     "ts-react-engineer": {
       "title": "Senior TypeScript & React Engineer",
@@ -24,7 +28,11 @@
       "enable_mcp_tools": false,
       "enable_subagent_tools": false,
       "match_packs": ["typescript-react", "ux-screenshots"],
-      "match_files": ["tsconfig.json", "**/*.ts", "**/*.tsx"]
+      "match_files": ["tsconfig.json", "**/*.ts", "**/*.tsx"],
+      "standalone_skill": {
+        "name": "ts-react-standards",
+        "description": "Shared TypeScript, React hooks/cleanup, Firebase client offline safety, and Desktop+Mobile UX screenshot standards (synced with agent-ci criteria packs). Activate before writing, editing, refactoring, or debugging TypeScript or React (*.ts, *.tsx, frontend UI) code in any repository."
+      }
     },
     "python-engineer": {
       "title": "Senior Python Engineer",
@@ -36,7 +44,11 @@
       "enable_mcp_tools": false,
       "enable_subagent_tools": false,
       "match_packs": ["python"],
-      "match_files": ["pyproject.toml", "requirements.txt", "**/*.py"]
+      "match_files": ["pyproject.toml", "requirements.txt", "**/*.py"],
+      "standalone_skill": {
+        "name": "python-standards",
+        "description": "Shared Python exception handling, bounded timeouts, safe subprocess/YAML/path security, and deterministic pytest standards (synced with agent-ci criteria-packs/python.yaml). Activate before writing, editing, refactoring, or debugging Python (*.py) code in any repository."
+      }
     },
     "infra-engineer": {
       "title": "Senior CI/CD & Cloud Infrastructure Engineer",
@@ -48,7 +60,11 @@
       "enable_mcp_tools": false,
       "enable_subagent_tools": false,
       "match_packs": ["github-actions", "gcp-cloudrun"],
-      "match_files": [".github/workflows/*.yml", "Dockerfile", "infra/**", "firestore.rules"]
+      "match_files": [".github/workflows/*.yml", "Dockerfile", "infra/**", "firestore.rules"],
+      "standalone_skill": {
+        "name": "infra-standards",
+        "description": "Shared GitHub Actions (zizmor-clean SHA-pinned workflows), GCP Cloud Run scale-to-zero, keyless WIF IAM, and Firestore security rules standards (synced with agent-ci criteria packs). Activate before writing or editing .github/workflows/*, action.yml, Dockerfiles, Cloud Run/infra configs, or firestore.rules."
+      }
     },
     "security-auditor": {
       "title": "Read-Only Security & Zero-PII Auditor",

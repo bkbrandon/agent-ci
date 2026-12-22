@@ -50,4 +50,4 @@ Use this skill to spawn identical, stack-specialized subagents across every repo
 
 ## Updating This Roster
 
-This skill is generated from `bkbrandon/agent-ci` (`skills/agent-roster/` + `criteria-packs/`). Do not hand-edit the live uploaded copy; instead edit the source files in `bkbrandon/agent-ci`, run `python3 scripts/build-skills.py build --out /home/antigravity/.cache/agent-ci-skills`, and refresh via `update_skill(name="agent-roster", skill_dir="/home/antigravity/.cache/agent-ci-skills/agent-roster")`.
+This skill and its companion auto-triggered stack skills (`go-standards`, `ts-react-standards`, `python-standards`, `infra-standards`) are generated from `bkbrandon/agent-ci` (`skills/agent-roster/` + `criteria-packs/`). Do not hand-edit the live uploaded copies; instead edit the source files in `bkbrandon/agent-ci`, run `python3 scripts/build-skills.py build --out /home/antigravity/.cache/agent-ci-skills`, and refresh each skill via `save_skill(..., overwrite=True)` / `update_skill(...)`.

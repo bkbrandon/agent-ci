@@ -28,7 +28,14 @@ builder = _load_builder()
 def test_validate_repo_skills_manifest_succeeds() -> None:
     summary = builder.build_skills(REPO_ROOT, out_dir=None)
     names = {item["name"] for item in summary}
-    assert names == {"agent-roster", "planner-engineer-workflow"}
+    assert names == {
+        "agent-roster",
+        "go-standards",
+        "infra-standards",
+        "planner-engineer-workflow",
+        "python-standards",
+        "ts-react-standards",
+    }
 
     roster_entry = next(i for i in summary if i["name"] == "agent-roster")
     assert set(roster_entry["compiled_roles"]) == {
@@ -43,7 +50,7 @@ def test_validate_repo_skills_manifest_succeeds() -> None:
 
 def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> None:
     summary = builder.build_skills(REPO_ROOT, out_dir=tmp_path)
-    assert len(summary) == 2
+    assert len(summary) == 6
 
     # 1. Verify agent-roster compiled go-engineer merges base + role + criteria-packs/go.yaml
     go_compiled = (tmp_path / "agent-roster" / "compiled" / "go-engineer.md").read_text(
@@ -55,7 +62,28 @@ def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> No
     for expected_id in ("CORE-CORRECT-01", "GO-CTX-01", "GO-ERR-01", "GO-RACE-01", "GO-TEST-01"):
         assert expected_id in go_compiled
 
-    # 2. Verify read-only security-auditor omits writable base engineer protocol
+    # 2. Verify standalone direct-coding stack skills omit subagent base protocol and include criteria
+    go_skill = (tmp_path / "go-standards" / "SKILL.md").read_text(encoding="utf-8")
+    meta, body = builder.parse_frontmatter(go_skill)
+    assert meta["name"] == "go-standards"
+    assert "Go (*.go)" in meta["description"]
+    assert "Shared Autonomous Senior Engineer Protocol" not in body
+    assert "Role Specialization: `go-engineer`" in body
+    for expected_id in ("CORE-CORRECT-01", "GO-CTX-01", "GO-ERR-01", "GO-RACE-01", "GO-TEST-01"):
+        assert expected_id in body
+
+    for skill_name, expected_id in (
+        ("ts-react-standards", "REACT-HOOKS-01"),
+        ("python-standards", "PY-SEC-01"),
+        ("infra-standards", "GHA-SEC-01"),
+    ):
+        text = (tmp_path / skill_name / "SKILL.md").read_text(encoding="utf-8")
+        s_meta, s_body = builder.parse_frontmatter(text)
+        assert s_meta["name"] == skill_name
+        assert expected_id in s_body
+        assert "Shared Autonomous Senior Engineer Protocol" not in s_body
+
+    # 3. Verify read-only security-auditor omits writable base engineer protocol
     auditor_compiled = (
         tmp_path / "agent-roster" / "compiled" / "security-auditor.md"
     ).read_text(encoding="utf-8")
@@ -65,7 +93,7 @@ def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> No
     assert "INFRA-SCALEZERO-01" in auditor_compiled
     assert "FB-RULES-01" in auditor_compiled
 
-    # 3. Verify planner-engineer-workflow bundles executable root bot scripts byte-for-byte
+    # 4. Verify planner-engineer-workflow bundles executable root bot scripts byte-for-byte
     for script_name in ("bot-gh", "upload-pr-screenshot"):
         bundled = tmp_path / "planner-engineer-workflow" / "scripts" / script_name
         original = REPO_ROOT / "scripts" / script_name
@@ -184,12 +212,13 @@ def test_cli_build_and_validate_exit_codes(tmp_path: Path) -> None:
                 "--out",
                 str(tmp_path),
                 "--skill",
-                "agent-roster",
+                "go-standards",
             ]
         )
         == 0
     )
-    assert (tmp_path / "agent-roster" / "compiled" / "go-engineer.md").is_file()
+    assert (tmp_path / "go-standards" / "SKILL.md").is_file()
+    assert not (tmp_path / "agent-roster").exists()
     assert not (tmp_path / "planner-engineer-workflow").exists()
     assert (
         builder.main(
@@ -205,3 +234,58 @@ def test_cli_build_and_validate_exit_codes(tmp_path: Path) -> None:
         )
         == 1
     )
+
+
+def test_rejects_standalone_skill_name_collision(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skills" / "demo"
+    (skill_dir / "agents").mkdir(parents=True)
+    (tmp_path / "criteria-packs").mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill\n---\n# Demo\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "agents" / "base.md").write_text("# Base\n", encoding="utf-8")
+    (skill_dir / "agents" / "role.md").write_text("# Role\n", encoding="utf-8")
+    (skill_dir / "roster.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "base_engineer_file": "agents/base.md",
+                "roles": {
+                    "go-engineer": {
+                        "title": "Go",
+                        "description": "Go engineer",
+                        "prompt_file": "agents/role.md",
+                        "include_base": True,
+                        "criteria_packs": [],
+                        "enable_write_tools": True,
+                        "enable_mcp_tools": False,
+                        "enable_subagent_tools": False,
+                        "standalone_skill": {
+                            "name": "demo",
+                            "description": "Collides with parent skill name",
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "skills" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "skills": [
+                    {
+                        "name": "demo",
+                        "source_dir": "skills/demo",
+                        "compile_roster": "roster.json",
+                        "criteria_packs_dir": "criteria-packs",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(builder.SkillBuildError, match="collides with existing skill"):
+        builder.build_skills(tmp_path, out_dir=None)
