@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "name": "agent-roster",
+      "source_dir": "skills/agent-roster",
+      "compile_roster": "roster.json",
+      "criteria_packs_dir": "criteria-packs"
+    },
+    {
+      "name": "planner-engineer-workflow",
+      "source_dir": "skills/planner-engineer-workflow",
+      "copy_files": [
+        {
+          "src": "scripts/bot-gh",
+          "dest": "scripts/bot-gh",
+          "executable": true
+        },
+        {
+          "src": "scripts/upload-pr-screenshot",
+          "dest": "scripts/upload-pr-screenshot",
+          "executable": true
+        }
+      ]
+    }
+  ]
+}
