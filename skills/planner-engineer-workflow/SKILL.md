@@ -1,6 +1,6 @@
 ---
 name: planner-engineer-workflow
-description: Orchestrate a context-light Planner conversation using GitHub Issues as the shared canonical Task Store and a dedicated Engineer GitHub App [bot] (bundled scripts/bot-gh and scripts/upload-pr-screenshot) for isolated-worktree persistent typed Engineer subagents (via agent-roster), optional rendered UX PR screenshots, and unattended /automation PR-review sweeps across repositories.
+description: Orchestrate a context-light Planner conversation using GitHub Issues as the shared canonical Task Store with invariant-first specs and falsifiable Red→Green witnesses, a dedicated Engineer GitHub App [bot] (bundled scripts/bot-gh and scripts/upload-pr-screenshot) for isolated-worktree persistent typed Engineer subagents (via agent-roster), optional rendered UX PR screenshots, and unattended /automation PR-review sweeps across repositories.
 ---
 # Planner ↔ GitHub Issues ↔ Engineer `[bot]` & `/automation` Multi-Repo Workflow
 
@@ -57,8 +57,11 @@ Whenever a repository enables the `ux-screenshots` criteria pack in `.github/rev
   - Tracks **only** high-level status (`agent:ready`, `agent:in-progress`, `agent:in-review`, `CLOSED` / `MERGED`), repo, Issue `#`, PR `#`, role, worktree path, and persistent engineer `conversationId` in `task_board.md`.
   - Never edits code directly, never reads PR diffs or line-level review threads, and never runs build/test suites itself.
 - **GitHub Issues (Canonical Shared Store Across All VMs):**
-  - **Issue Body:** Full Task Packet (Target Repo, Objective, Context & Architectural Pointers, Acceptance Criteria, Out of Scope).
-  - **`### Engineer Context` Issue Comment:** Posted once by the engineer subagent when opening its PR (recording branch name, key design choices, test seams, and edge-case invariants) so any stateless `/automation` VM has 100% of the implementation context.
+  - **Issue Body:** Full Task Packet (Target Repo, Objective, Context & Architectural Pointers, `## Invariants & Proof Obligations`, Acceptance Criteria, Out of Scope). Include **`## Invariants & Proof Obligations`** for non-trivial logic, security, parser, policy, or stateful tasks (omit for trivial docs/config/UI copy tweaks):
+    - **Must-Hold Invariants:** Falsifiable properties translated into durable code/test checks (and optional `CODEOWNERS`-protected `specs/` for critical contracts).
+    - **Boundary Cases:** Empty, malformed, hostile, race, or limit-edge inputs that must hold.
+    - **Trusted Assumptions (TCB):** External components or checks assumed sound without re-proving.
+  - **`### Engineer Context` Issue Comment:** Posted once by the engineer subagent when opening its PR (recording branch name, key design choices, test seams, edge-case invariants, Red→Green witness results, and TCB / residual verification gaps) so any stateless `/automation` VM has 100% of the implementation context.
 
 ## 4. Lifecycle Protocol
 
@@ -67,12 +70,13 @@ Before dispatching any multi-layer or >250 non-test LOC feature to an engineer s
 
 | Slice Order | Typical Scope | Target Role (`agent-roster`) | Target Size (Non-Test) | Expected Risk Path |
 |---|---|---|---|---|
-| **Slice 1 (if needed)** | `.github/CODEOWNERS` or `risk.shared_contract_paths` only | `infra-engineer` / stack role | `20–80` LOC | `high` (`>= 75`) — tiny, fast human approval |
+| **Slice 1 (if needed)** | `.github/CODEOWNERS`, `risk.shared_contract_paths`, or `specs/` only | `infra-engineer` / stack role | `20–80` LOC | `high` (`>= 75`) — tiny, fast human approval |
 | **Slice 2 (backend logic)** | Pure domain logic/helpers + deterministic unit tests | `go-engineer` / `python-engineer` | `<= 180` LOC (aim `<= 120`) | `low` (`< 50`) — auto-merge eligible |
 | **Slice 3 (backend API)** | Thin HTTP/RPC handlers + integration/mock tests | `go-engineer` / `python-engineer` | `<= 150` LOC | `low` (`< 50`) — auto-merge eligible |
 | **Slice 4 (frontend logic)** | Pure client/state helpers + unit tests | `ts-react-engineer` | `<= 180` LOC (aim `<= 120`) | `low` (`< 50`) — auto-merge eligible |
 | **Slice 5 (frontend UI)** | UI components + Desktop/Mobile screenshots | `ts-react-engineer` | `<= 180` LOC | `low` (`< 50`) — auto-merge eligible |
 
+- **Pre-Dispatch Spec Red-Team (Risk-Tiered):** Before labeling a high-risk, shared-contract, security, or stateful Issue `agent:ready`, challenge its `## Invariants & Proof Obligations` for missing failure modes, ambiguous boundaries, or unstated TCB assumptions (skip for trivial docs/config/UI tweaks).
 - **Issue linking:** Intermediate PRs use **`Part of #<N>`** in the PR body (keeping Issue `#N` open); only the final PR uses **`Closes #<N>`**.
 - **Sequencing:** Wait for Slice *k* to merge via `Fast-Track Merge`, fast-forward the default branch, and dispatch/rebase Slice *k+1* cleanly.
 - **Strong Default, Not a Hard Stop:** Never split an unbuildable commit just to game LOC counts, and never stall if a change is genuinely indivisible—document the one-sentence rationale in the PR body.
@@ -93,12 +97,12 @@ Before dispatching any multi-layer or >250 non-test LOC feature to an engineer s
 2. **Actionable feedback or failing CI (takes precedence over merging):**
    - Act if there is at least one unanswered human review/comment (not authored by the Engineer `[bot]` or Reviewer `[bot]`), a failing CI check on `headRefOid`, **or** an unaddressed `REQUEST_CHANGES` review / unresolved thread on `headRefOid`.
    - **3-Round Bot Review Cap:** Check `round` inside the latest `<!-- code-review-agent:meta ... -->` trailer. If the reviewer bot requested changes and `round >= 3`, **do NOT push another automated fix**—post a concise `[agent-reply]` summary tagging the configured human reviewer(s) explaining the remaining dispute/failure and leave the PR parked for human intervention.
-   - Otherwise, fetch full context from the linked Issue (`Closes #<N>` / `Part of #<N>`), rebase onto the remote default branch, dispatch or resume the matching `agent-roster` role to implement & verify changes (refreshing `## Rendered UI Screenshots` via `upload-pr-screenshot --repo <OWNER>/<REPO>` if UI changed), and push.
+   - Otherwise, fetch full context from the linked Issue (`Closes #<N>` / `Part of #<N>`), rebase onto the remote default branch, dispatch or resume the matching `agent-roster` role to implement & verify changes (refreshing `## Rendered UI Screenshots` via `upload-pr-screenshot --repo <OWNER>/<REPO>` if UI changed), and push. For blocking bug or logic review-thread fixes, require a Red→Green failing-first regression/property witness before pushing and cite it in the reply.
    - **Author-Resolves / Reviewer-Reopens Thread Rule:** For **every** inline review thread (regardless of whether opened by the reviewer bot or a human reviewer) fixed by the pushed commit:
-     1. Reply in-thread via REST prefixed with `[agent-reply]` citing the fix commit SHA:
+     1. Reply in-thread via REST prefixed with `[agent-reply]` citing the fix commit SHA (and Red→Green witness test for blocking bug/logic fixes):
         ```bash
         bot-gh api "repos/<OWNER>/<REPO>/pulls/<PR>/comments/<COMMENT_DATABASE_ID>/replies" \
-          -f body="[agent-reply] Fixed in <SHA> — <concise explanation>"
+          -f body="[agent-reply] Fixed in <SHA> — <concise explanation + witness test if applicable>"
         ```
      2. Immediately resolve that thread via GraphQL:
         ```bash
