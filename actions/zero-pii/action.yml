@@ -42,6 +42,18 @@ inputs:
     description: 'Skip actions/setup-go when Go is already configured on PATH'
     required: false
     default: 'false'
+  binary-version:
+    description: 'Optional pinned release version (e.g. v1.0.0) of prebuilt Linux amd64 zero-pii binary (requires binary-sha256)'
+    required: false
+    default: ''
+  binary-sha256:
+    description: 'Required 64-char lowercase hex SHA-256 checksum for zero-pii_<binary-version>_linux_amd64.tar.gz when binary-version is set'
+    required: false
+    default: ''
+  binary-repo:
+    description: 'GitHub repository (owner/repo) hosting zero-pii release tarballs'
+    required: false
+    default: 'bkbrandon/agent-ci'
 
 outputs:
   findings-count:
@@ -54,8 +66,48 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    - name: Validate Zero-PII binary inputs
+      id: mode
+      shell: bash
+      env:
+        BINARY_VERSION: ${{ inputs.binary-version }}
+        BINARY_SHA256: ${{ inputs.binary-sha256 }}
+        BINARY_REPO: ${{ inputs.binary-repo }}
+        TARGET_OS: ${{ runner.os }}
+        TARGET_ARCH: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        if [[ ( -n "${BINARY_VERSION}" && -z "${BINARY_SHA256}" ) || ( -z "${BINARY_VERSION}" && -n "${BINARY_SHA256}" ) ]]; then
+          echo "::error::Both binary-version and binary-sha256 must be provided together; refusing to run an unverified binary."
+          exit 1
+        fi
+
+        use_binary="false"
+        if [[ -n "${BINARY_VERSION}" && -n "${BINARY_SHA256}" ]]; then
+          if [[ ! "${BINARY_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "${BINARY_VERSION}" == *".."* ]]; then
+            echo "::error::Invalid binary-version format (expected vX.Y.Z)."
+            exit 1
+          fi
+          if [[ ! "${BINARY_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid binary-sha256 format (expected 64 lowercase hex characters)."
+            exit 1
+          fi
+          if [[ ! "${BINARY_REPO}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || [[ "${BINARY_REPO}" == *".."* ]]; then
+            echo "::error::Invalid binary-repo format (expected owner/repo)."
+            exit 1
+          fi
+
+          if [[ "${TARGET_OS}" == "Linux" && "${TARGET_ARCH}" == "X64" ]]; then
+            use_binary="true"
+          else
+            echo "::notice::Prebuilt zero-pii binary requires Linux/X64 (runner is ${TARGET_OS}/${TARGET_ARCH}); falling back to go run."
+          fi
+        fi
+
+        echo "use_binary=${use_binary}" >> "${GITHUB_OUTPUT}"
+
     - name: Set up Go for Zero-PII scanner
-      if: ${{ inputs.skip-setup-go != 'true' }}
+      if: ${{ steps.mode.outputs.use_binary != 'true' && inputs.skip-setup-go != 'true' }}
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ inputs.go-version }}
@@ -73,6 +125,10 @@ runs:
         SCANNER_DIR: ${{ inputs.scanner-dir }}
         ZERO_PII_BLOCKED_DIGESTS: ${{ inputs.blocked-digests }}
         ZERO_PII_SALT: ${{ inputs.token-salt }}
+        USE_BINARY: ${{ steps.mode.outputs.use_binary }}
+        BINARY_VERSION: ${{ inputs.binary-version }}
+        BINARY_SHA256: ${{ inputs.binary-sha256 }}
+        BINARY_REPO: ${{ inputs.binary-repo }}
       run: |
         set -euo pipefail
         abs_root="$(realpath -m "${SCAN_ROOT}")"
@@ -88,12 +144,31 @@ runs:
           fi
         fi
 
-        scanner_dir="${SCANNER_DIR:-}"
-        if [[ -z "${scanner_dir}" || ! -d "${scanner_dir}" ]]; then
-          scanner_dir="${GITHUB_ACTION_PATH}/../../tools/zero-pii"
-        fi
+        if [[ "${USE_BINARY}" == "true" ]]; then
+          tmp_base="${RUNNER_TEMP:-/tmp}"
+          bin_dir="$(mktemp -d "${tmp_base}/zero-pii-bin.XXXXXX")"
+          trap 'rm -rf "${bin_dir}"' EXIT
 
-        go run -C "${scanner_dir}" ./cmd/zero-pii "${args[@]}"
+          tarball_name="zero-pii_${BINARY_VERSION}_linux_amd64.tar.gz"
+          tarball_path="${bin_dir}/${tarball_name}"
+          download_url="https://github.com/${BINARY_REPO}/releases/download/zero-pii-${BINARY_VERSION}/${tarball_name}"
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "${tarball_path}" "${download_url}"
+          printf '%s  %s\n' "${BINARY_SHA256}" "${tarball_path}" | sha256sum -c -
+          tar -xzf "${tarball_path}" -C "${bin_dir}" zero-pii
+          if [[ ! -f "${bin_dir}/zero-pii" || -L "${bin_dir}/zero-pii" ]]; then
+            echo "::error::Extracted zero-pii binary is missing or not a regular file."
+            exit 1
+          fi
+          chmod +x "${bin_dir}/zero-pii"
+          "${bin_dir}/zero-pii" "${args[@]}"
+        else
+          scanner_dir="${SCANNER_DIR:-}"
+          if [[ -z "${scanner_dir}" || ! -d "${scanner_dir}" ]]; then
+            scanner_dir="${GITHUB_ACTION_PATH}/../../tools/zero-pii"
+          fi
+          go run -C "${scanner_dir}" ./cmd/zero-pii "${args[@]}"
+        fi
 
         count=0
         if [[ -s "${abs_sarif}" ]]; then
