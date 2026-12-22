@@ -84,21 +84,143 @@ on:
 permissions: {}
 
 jobs:
-  secrets:
-    name: Secrets (Gitleaks)
-    if: ${{ inputs.enable_gitleaks }}
+  security-scan:
+    name: Stage 1 Security Scan
+    if: ${{ inputs.enable_gitleaks || inputs.enable_semgrep || inputs.enable_osv || inputs.enable_zizmor || inputs.go_dirs != '' || inputs.enable_zero_pii }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout target repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install Gitleaks
+      - name: Detect PR changed-file scope
+        id: scope
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ENABLE_ZIZMOR: ${{ inputs.enable_zizmor }}
+          ENABLE_OSV: ${{ inputs.enable_osv }}
+          OSV_FAIL_ON_VULN: ${{ inputs.osv_fail_on_vuln }}
+          GO_DIRS: ${{ inputs.go_dirs }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+
+          run_zizmor="${ENABLE_ZIZMOR}"
+          run_osv="${ENABLE_OSV}"
+          run_go="false"
+          if [[ -n "${GO_DIRS}" ]]; then
+            run_go="true"
+          fi
+
+          if [[ "${EVENT_NAME}" == "pull_request" && -n "${BASE_SHA}" ]]; then
+            changed_files=""
+            diff_ok=true
+            if ! changed_files="$(git diff --name-only "${BASE_SHA}...HEAD" 2>/dev/null)"; then
+              if ! changed_files="$(git diff --name-only "${BASE_SHA}..HEAD" 2>/dev/null)"; then
+                diff_ok=false
+              fi
+            fi
+
+            if [[ "${diff_ok}" == "true" ]]; then
+              if [[ "${ENABLE_ZIZMOR}" == "true" ]]; then
+                if printf '%s\n' "${changed_files}" | grep -Eq '(^\.github/|(^|/)action\.ya?ml$)'; then
+                  run_zizmor="true"
+                else
+                  run_zizmor="false"
+                  jq -n '{
+                    scanner: "zizmor",
+                    status: "skipped",
+                    enforcement: "blocking",
+                    findings_count: 0,
+                    summary: "Skipped on PR: no workflow or action files changed."
+                  }' > "${RUNNER_TEMP}/evidence/zizmor.meta.json"
+                fi
+              fi
+
+              if [[ "${ENABLE_OSV}" == "true" ]]; then
+                dep_re='(^|/)(go\.mod|go\.sum|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|Cargo\.toml|Cargo\.lock|Gemfile\.lock|pom\.xml|build\.gradle(\.kts)?|gradle\.lockfile)$'
+                if printf '%s\n' "${changed_files}" | grep -Eq "${dep_re}"; then
+                  run_osv="true"
+                else
+                  run_osv="false"
+                  osv_enf="advisory"
+                  if [[ "${OSV_FAIL_ON_VULN}" == "true" ]]; then
+                    osv_enf="blocking"
+                  fi
+                  jq -n --arg enforcement "${osv_enf}" '{
+                    scanner: "osv-scanner",
+                    status: "skipped",
+                    enforcement: $enforcement,
+                    findings_count: 0,
+                    summary: "Skipped on PR: no dependency manifests or lockfiles changed."
+                  }' > "${RUNNER_TEMP}/evidence/osv-scanner.meta.json"
+                fi
+              fi
+
+              if [[ -n "${GO_DIRS}" ]]; then
+                run_go="false"
+                IFS=',' read -r -a dirs_arr <<<"${GO_DIRS}"
+                for raw_dir in "${dirs_arr[@]}"; do
+                  dir="$(echo "${raw_dir}" | xargs)"
+                  if [[ -z "${dir}" ]]; then
+                    continue
+                  fi
+                  if [[ "${dir}" != "." && "${dir}" != "./" ]]; then
+                    dir="${dir#./}"
+                    dir="${dir%/}"
+                  else
+                    dir="."
+                  fi
+                  if [[ "${dir}" == "." ]]; then
+                    if printf '%s\n' "${changed_files}" | grep -Eq '(\.go$|(^|/)go\.(mod|sum)$)'; then
+                      run_go="true"
+                      break
+                    fi
+                  else
+                    if printf '%s\n' "${changed_files}" | grep -Fqx "${dir}" || printf '%s\n' "${changed_files}" | grep -Fq "${dir}/"; then
+                      run_go="true"
+                      break
+                    fi
+                  fi
+                done
+                if [[ "${run_go}" == "false" ]]; then
+                  jq -n '{
+                    scanner: "govulncheck",
+                    status: "skipped",
+                    enforcement: "advisory",
+                    findings_count: 0,
+                    summary: "Skipped on PR: no Go files changed in configured go_dirs."
+                  }' > "${RUNNER_TEMP}/evidence/go_security.meta.json"
+                fi
+              fi
+            fi
+          fi
+
+          echo "run_zizmor=${run_zizmor}" >> "${GITHUB_OUTPUT}"
+          echo "run_osv=${run_osv}" >> "${GITHUB_OUTPUT}"
+          echo "run_go=${run_go}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Stage 1 Security Scope"
+            echo "- \`zizmor\`: \`${run_zizmor}\` | \`osv-scanner\`: \`${run_osv}\` | \`go-security\`: \`${run_go}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Secrets (Gitleaks)
+        if: ${{ inputs.enable_gitleaks }}
+        id: gitleaks
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 -fsSL \
@@ -110,14 +232,6 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/gitleaks.tar.gz" -C "${RUNNER_TEMP}" gitleaks
           chmod +x "${RUNNER_TEMP}/gitleaks"
 
-      - name: Scan for hardcoded secrets
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/evidence"
           sarif_path="${RUNNER_TEMP}/evidence/gitleaks.sarif"
           meta_path="${RUNNER_TEMP}/evidence/gitleaks.meta.json"
           args=(
@@ -171,50 +285,67 @@ jobs:
           {
             echo "### Gitleaks Secret Scan"
             echo "- Mode: \`$([[ "${is_pr}" == "true" ]] && echo "PR commits (${BASE_SHA}..HEAD)" || echo "Full repository history")\`"
-            echo "- Findings: **${count}**"
-            echo "- Enforcement: \`${enforcement}\`"
+            echo "- Findings: **${count}** (\`${enforcement}\`)"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-          if [[ "${is_pr}" == "true" ]]; then
-            exit "${status}"
+          failed="false"
+          if [[ "${is_pr}" == "true" && "${status}" -ne 0 ]]; then
+            failed="true"
+          elif [[ "${status}" -ne 0 ]] && { [[ "${status}" -ne 1 ]] || [[ ! -s "${sarif_path}" ]]; }; then
+            failed="true"
           fi
-          if [[ "${status}" -ne 0 ]] && { [[ "${status}" -ne 1 ]] || [[ ! -s "${sarif_path}" ]]; }; then
-            exit "${status}"
+          echo "failed=${failed}" >> "${GITHUB_OUTPUT}"
+
+      - name: Workflows (zizmor)
+        if: ${{ steps.scope.outputs.run_zizmor == 'true' }}
+        id: zizmor
+        continue-on-error: true
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: '1.33.1'
+          advanced-security: false
+          annotations: true
+          online-audits: false
+          strict-collection: true
+          inputs: '.'
+
+      - name: Record zizmor evidence
+        if: ${{ steps.scope.outputs.run_zizmor == 'true' }}
+        shell: bash
+        env:
+          ZIZMOR_OUTCOME: ${{ steps.zizmor.outcome }}
+        run: |
+          set -euo pipefail
+          status="clean"
+          count=0
+          summary="zizmor strict workflow audit passed."
+          if [[ "${ZIZMOR_OUTCOME}" == "failure" ]]; then
+            status="findings"
+            count=1
+            summary="zizmor strict workflow audit reported security findings."
           fi
+          jq -n \
+            --arg scanner "zizmor" \
+            --arg status "${status}" \
+            --argjson findings_count "${count}" \
+            --arg summary "${summary}" \
+            '{
+              scanner: $scanner,
+              status: $status,
+              enforcement: "blocking",
+              findings_count: $findings_count,
+              summary: $summary
+            }' > "${RUNNER_TEMP}/evidence/zizmor.meta.json"
 
-      - name: Upload Gitleaks evidence artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}gitleaks
-          path: ${{ runner.temp }}/evidence/
-          retention-days: 14
-          if-no-files-found: ignore
-
-  semgrep:
-    name: SAST (Semgrep CE)
-    if: ${{ inputs.enable_semgrep }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up Python for Semgrep
+        if: ${{ inputs.enable_semgrep }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
-      - name: Install Semgrep CE
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --no-cache-dir semgrep==1.189.0
-
-      - name: Run Semgrep SAST scan
+      - name: SAST (Semgrep CE)
+        if: ${{ inputs.enable_semgrep }}
+        id: semgrep
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -223,7 +354,8 @@ jobs:
           SEMGREP_SEND_METRICS: 'off'
         run: |
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/evidence"
+          python -m pip install --no-cache-dir --disable-pip-version-check semgrep==1.189.0
+
           sarif_path="${RUNNER_TEMP}/evidence/semgrep.sarif"
           meta_path="${RUNNER_TEMP}/evidence/semgrep.meta.json"
           args=(
@@ -286,48 +418,26 @@ jobs:
           {
             echo "### Semgrep CE SAST"
             echo "- Mode: \`$([[ "${is_pr}" == "true" ]] && echo "Differential PR ERROR gate (baseline ${BASE_SHA})" || echo "Full repository scan")\`"
-            echo "- Findings: **${count}**"
-            echo "- Enforcement: \`${enforcement}\`"
+            echo "- Findings: **${count}** (\`${enforcement}\`)"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-          exit "${status}"
+          failed="false"
+          if [[ "${status}" -ne 0 ]]; then
+            failed="true"
+          fi
+          echo "failed=${failed}" >> "${GITHUB_OUTPUT}"
 
-      - name: Upload Semgrep evidence artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}semgrep
-          path: ${{ runner.temp }}/evidence/
-          retention-days: 14
-          if-no-files-found: ignore
-
-  dependencies:
-    name: Dependencies (OSV-Scanner)
-    if: ${{ inputs.enable_osv }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Save head SHA for PR comparison
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
-        id: pr_ctx
+      - name: Checkout base commit for PR OSV comparison
+        if: ${{ steps.scope.outputs.run_osv == 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          HEAD_SHA="$(git rev-parse HEAD)"
-          echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
           git checkout -f "${BASE_SHA}"
 
       - name: Run OSV-Scanner on base commit
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        if: ${{ steps.scope.outputs.run_osv == 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
         id: scan_old
         uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         continue-on-error: true
@@ -338,11 +448,11 @@ jobs:
             --recursive
             ./
 
-      - name: Stash old results and checkout PR head
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+      - name: Stash old OSV results and restore PR head
+        if: ${{ steps.scope.outputs.run_osv == 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
         shell: bash
         env:
-          HEAD_SHA: ${{ steps.pr_ctx.outputs.head_sha }}
+          HEAD_SHA: ${{ steps.scope.outputs.head_sha }}
         run: |
           set -euo pipefail
           if [[ -f _osv_old.json ]]; then
@@ -351,7 +461,7 @@ jobs:
           git checkout -f "${HEAD_SHA}"
 
       - name: Run OSV-Scanner on PR head
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        if: ${{ steps.scope.outputs.run_osv == 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
         id: scan_new
         uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         continue-on-error: true
@@ -362,8 +472,8 @@ jobs:
             --recursive
             ./
 
-      - name: Verify both PR OSV scans completed
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+      - name: Prepare OSV-Reporter inputs
+        if: ${{ steps.scope.outputs.run_osv == 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
         id: pr_osv_ready
         shell: bash
         env:
@@ -371,25 +481,22 @@ jobs:
           NEW_OUTCOME: ${{ steps.scan_new.outcome }}
         run: |
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/evidence"
-          status=0
+          ready="true"
           if [[ "${OLD_OUTCOME}" == "failure" && ! -s "${RUNNER_TEMP}/_osv_old.json" ]]; then
             echo "::error::OSV-Scanner failed on base commit without writing results."
-            status=1
+            ready="false"
           fi
           if [[ "${NEW_OUTCOME}" == "failure" && ! -s _osv_new.json ]]; then
             echo "::error::OSV-Scanner failed on head commit without writing results."
-            status=1
+            ready="false"
           fi
-          if [[ "${status}" -ne 0 ]]; then
-            jq -n '{scanner:"osv-scanner",status:"error",enforcement:"advisory",findings_count:0,error:"PR OSV scan incomplete"}' \
-              > "${RUNNER_TEMP}/evidence/osv-scanner.meta.json"
-            exit 1
+          if [[ "${ready}" == "true" ]]; then
+            cp "${RUNNER_TEMP}/_osv_old.json" _osv_old.json
           fi
-          cp "${RUNNER_TEMP}/_osv_old.json" _osv_old.json
+          echo "ready=${ready}" >> "${GITHUB_OUTPUT}"
 
       - name: Run OSV-Reporter differential SARIF
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+        if: ${{ steps.scope.outputs.run_osv == 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' && steps.pr_osv_ready.outputs.ready == 'true' }}
         id: reporter
         uses: google/osv-scanner-action/osv-reporter-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         continue-on-error: true
@@ -402,7 +509,7 @@ jobs:
             --fail-on-vuln=${{ inputs.osv_fail_on_vuln }}
 
       - name: Run full OSV-Scanner (non-PR)
-        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.sha != '') }}
+        if: ${{ steps.scope.outputs.run_osv == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.base.sha != '') }}
         id: scan_full
         uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         continue-on-error: true
@@ -413,17 +520,21 @@ jobs:
             --recursive
             ./
 
-      - name: Normalize OSV evidence and enforce threshold
-        if: ${{ always() }}
+      - name: Normalize OSV evidence
+        if: ${{ steps.scope.outputs.run_osv == 'true' }}
+        id: osv
         shell: bash
         env:
           FAIL_ON_VULN: ${{ inputs.osv_fail_on_vuln }}
           IS_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha != '' }}
+          PR_READY: ${{ steps.pr_osv_ready.outputs.ready }}
           REPORTER_OUTCOME: ${{ steps.reporter.outcome }}
           FULL_OUTCOME: ${{ steps.scan_full.outcome }}
+          HEAD_SHA: ${{ steps.scope.outputs.head_sha }}
         run: |
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/evidence"
+          git checkout -f "${HEAD_SHA}" >/dev/null 2>&1 || true
+
           sarif_path="${RUNNER_TEMP}/evidence/osv-scanner.sarif"
           meta_path="${RUNNER_TEMP}/evidence/osv-scanner.meta.json"
 
@@ -442,7 +553,9 @@ jobs:
             enforcement="blocking"
           fi
           status="clean"
-          if [[ "${count}" -gt 0 ]]; then
+          if [[ "${IS_PR}" == "true" && "${PR_READY}" != "true" ]]; then
+            status="error"
+          elif [[ "${count}" -gt 0 ]]; then
             status="findings"
           elif [[ ! -s "${sarif_path}" ]]; then
             status="error"
@@ -466,112 +579,43 @@ jobs:
           {
             echo "### Dependency Vulnerabilities (OSV-Scanner)"
             echo "- Mode: \`$([[ "${IS_PR}" == "true" ]] && echo "PR differential" || echo "Full repository scan")\`"
-            echo "- Findings: **${count}**"
-            echo "- Enforcement: \`${enforcement}\`"
+            echo "- Findings: **${count}** (\`${enforcement}\`)"
           } >> "${GITHUB_STEP_SUMMARY}"
 
+          failed="false"
           if [[ "${status}" == "error" ]]; then
-            exit 1
+            failed="true"
+          elif [[ "${FAIL_ON_VULN}" == "true" ]] && [[ "${count}" -gt 0 || "${REPORTER_OUTCOME}" == "failure" || "${FULL_OUTCOME}" == "failure" ]]; then
+            failed="true"
           fi
-          if [[ "${FAIL_ON_VULN}" == "true" ]] && [[ "${count}" -gt 0 || "${REPORTER_OUTCOME}" == "failure" || "${FULL_OUTCOME}" == "failure" ]]; then
-            exit 1
-          fi
+          echo "failed=${failed}" >> "${GITHUB_OUTPUT}"
 
-      - name: Upload OSV-Scanner evidence artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}osv
-          path: ${{ runner.temp }}/evidence/
-          retention-days: 14
-          if-no-files-found: ignore
-
-  workflow-security:
-    name: Workflows (zizmor)
-    if: ${{ inputs.enable_zizmor }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Audit all workflows (strict)
-        id: zizmor
-        continue-on-error: true
-        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
-        with:
-          version: '1.33.1'
-          advanced-security: false
-          annotations: true
-          online-audits: false
-          strict-collection: true
-          inputs: '.'
-
-      - name: Emit zizmor evidence metadata
-        if: always()
-        shell: bash
-        env:
-          ZIZMOR_OUTCOME: ${{ steps.zizmor.outcome }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/evidence"
-          status="clean"
-          count=0
-          summary="zizmor strict workflow audit passed."
-          if [[ "${ZIZMOR_OUTCOME}" == "failure" ]]; then
-            status="findings"
-            count=1
-            summary="zizmor strict workflow audit reported security findings."
-          fi
-          jq -n \
-            --arg scanner "zizmor" \
-            --arg status "${status}" \
-            --argjson findings_count "${count}" \
-            --arg summary "${summary}" \
-            '{
-              scanner: $scanner,
-              status: $status,
-              enforcement: "blocking",
-              findings_count: $findings_count,
-              summary: $summary
-            }' > "${RUNNER_TEMP}/evidence/zizmor.meta.json"
-
-      - name: Upload zizmor evidence artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}zizmor
-          path: ${{ runner.temp }}/evidence/
-          retention-days: 14
-          if-no-files-found: ignore
-
-      - name: Enforce zizmor result
-        if: ${{ steps.zizmor.outcome == 'failure' }}
-        shell: bash
-        run: exit 1
-
-  go-security:
-    name: Go Security (govulncheck & gosec)
-    if: ${{ inputs.go_dirs != '' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Set up Go for Go Security
+        if: ${{ steps.scope.outputs.run_go == 'true' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go_version }}
           cache: false
 
-      - name: Install govulncheck & gosec
+      - name: Restore Go module and build cache (read-only)
+        if: ${{ steps.scope.outputs.run_go == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: setup-go-${{ runner.os }}-x64-ubuntu26-go-${{ inputs.go_version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            setup-go-${{ runner.os }}-x64-ubuntu26-go-${{ inputs.go_version }}
+            setup-go-${{ runner.os }}-x64-ubuntu24-go-${{ inputs.go_version }}
+            setup-go-${{ runner.os }}-x64-
+
+      - name: Go Security (govulncheck & gosec)
+        if: ${{ steps.scope.outputs.run_go == 'true' }}
+        id: go_security
         shell: bash
+        env:
+          GO_DIRS: ${{ inputs.go_dirs }}
         run: |
           set -euo pipefail
           go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
@@ -584,14 +628,8 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/gosec.tar.gz" -C "${RUNNER_TEMP}" gosec
           chmod +x "${RUNNER_TEMP}/gosec"
 
-      - name: Run govulncheck & gosec across configured Go directories
-        shell: bash
-        env:
-          GO_DIRS: ${{ inputs.go_dirs }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/evidence"
           govulncheck_bin="$(go env GOPATH)/bin/govulncheck"
+          failed="false"
 
           IFS=',' read -r -a dirs_arr <<<"${GO_DIRS}"
           idx=0
@@ -615,7 +653,7 @@ jobs:
 
             if [[ "${vuln_status}" -ne 0 && "${vuln_status}" -ne 3 ]]; then
               echo "::error::govulncheck failed in ${dir} with exit code ${vuln_status}"
-              exit "${vuln_status}"
+              failed="true"
             fi
 
             sarif_name="gosec_${idx}.sarif"
@@ -652,6 +690,10 @@ jobs:
               vuln_findings=1
               vuln_enf="blocking"
               vuln_state="findings"
+            elif [[ "${vuln_status}" -ne 0 ]]; then
+              vuln_summary="govulncheck execution error in ${dir} (exit ${vuln_status})"
+              vuln_enf="blocking"
+              vuln_state="error"
             fi
             jq -n \
               --arg scanner "govulncheck" \
@@ -674,60 +716,71 @@ jobs:
             } >> "${GITHUB_STEP_SUMMARY}"
           done
 
-      - name: Upload Go security evidence artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}go
-          path: ${{ runner.temp }}/evidence/
-          retention-days: 14
-          if-no-files-found: ignore
+          echo "failed=${failed}" >> "${GITHUB_OUTPUT}"
 
-  zero-pii:
-    name: Zero-PII Hygiene Scan
-    if: ${{ inputs.enable_zero_pii }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: target
-          persist-credentials: false
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout engine repository for Zero-PII
+        if: ${{ inputs.enable_zero_pii }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.engine_repo }}
           ref: ${{ inputs.engine_ref }}
-          path: engine
+          path: _agent_ci_engine
           persist-credentials: false
 
+      - name: Stage Zero-PII engine outside target workspace
+        if: ${{ inputs.enable_zero_pii }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/agent-ci-engine"
+          mv _agent_ci_engine "${RUNNER_TEMP}/agent-ci-engine"
+
       - name: Run Zero-PII Scanner
+        if: ${{ inputs.enable_zero_pii }}
         id: zero_pii
         continue-on-error: true
         uses: $/actions/zero-pii
         with:
-          root: target
-          config: target/${{ inputs.zero_pii_config }}
+          root: .
+          config: ${{ inputs.zero_pii_config }}
           enforcement: ${{ inputs.zero_pii_enforcement }}
           sarif-out: ${{ runner.temp }}/evidence/zero-pii.sarif
           meta-out: ${{ runner.temp }}/evidence/zero-pii.meta.json
           go-version: ${{ inputs.go_version }}
-          scanner-dir: engine/tools/zero-pii
+          scanner-dir: ${{ runner.temp }}/agent-ci-engine/tools/zero-pii
           blocked-digests: ${{ secrets.ZERO_PII_BLOCKED_DIGESTS }}
           token-salt: ${{ secrets.ZERO_PII_SALT }}
+          skip-setup-go: ${{ steps.scope.outputs.run_go == 'true' }}
 
-      - name: Upload Zero-PII evidence artifact
+      - name: Upload consolidated security evidence artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}zero-pii
+          name: security-evidence-${{ inputs.evidence_prefix != '' && format('{0}-', inputs.evidence_prefix) || '' }}bundle
           path: ${{ runner.temp }}/evidence/
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
 
-      - name: Enforce Zero-PII gate
-        if: ${{ steps.zero_pii.outcome == 'failure' }}
+      - name: Enforce blocking Stage 1 gates
+        if: always()
         shell: bash
-        run: exit 1
+        env:
+          GITLEAKS_FAILED: ${{ steps.gitleaks.outputs.failed }}
+          ZIZMOR_OUTCOME: ${{ steps.zizmor.outcome }}
+          SEMGREP_FAILED: ${{ steps.semgrep.outputs.failed }}
+          OSV_FAILED: ${{ steps.osv.outputs.failed }}
+          GO_SEC_FAILED: ${{ steps.go_security.outputs.failed }}
+          ZERO_PII_OUTCOME: ${{ steps.zero_pii.outcome }}
+        run: |
+          set -euo pipefail
+          failed_gates=()
+          [[ "${GITLEAKS_FAILED}" == "true" ]] && failed_gates+=("gitleaks")
+          [[ "${ZIZMOR_OUTCOME}" == "failure" ]] && failed_gates+=("zizmor")
+          [[ "${SEMGREP_FAILED}" == "true" ]] && failed_gates+=("semgrep")
+          [[ "${OSV_FAILED}" == "true" ]] && failed_gates+=("osv-scanner")
+          [[ "${GO_SEC_FAILED}" == "true" ]] && failed_gates+=("go-security")
+          [[ "${ZERO_PII_OUTCOME}" == "failure" ]] && failed_gates+=("zero-pii")
+          if [[ "${#failed_gates[@]}" -gt 0 ]]; then
+            echo "::error::Stage 1 blocking security gates failed: ${failed_gates[*]}"
+            exit 1
+          fi

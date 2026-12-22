@@ -9,6 +9,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: harvest-review-criteria
+  cancel-in-progress: false
+
 jobs:
   harvest:
     permissions:
