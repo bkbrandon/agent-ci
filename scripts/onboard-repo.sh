@@ -194,6 +194,8 @@ Remaining manual / secret steps:
        - .github/review-agent.yml
        - .github/workflows/pr-pipeline.yml
        - .github/workflows/harvest-review-criteria.yml
+       - .github/workflows/issue-spec-gate.yml
+       - .github/ISSUE_TEMPLATE/agent-task.md
        - .github/CODEOWNERS
        - AGENTS.md
 EOF

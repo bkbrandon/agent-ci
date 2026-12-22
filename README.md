@@ -48,9 +48,10 @@ A reusable, security-hardened GitHub Actions platform that composes deterministi
 - **`.github/workflows/reusable-security-ci.yml`** — Parallel OSS scanners (`gitleaks`, `semgrep`, `google/osv-scanner-action`, `zizmor`, opt-in `govulncheck` + `gosec`, opt-in `zero-pii`) uploading normalized `security-evidence-*` artifacts.
 - **`.github/workflows/reusable-pr-review.yml`** — Config check, AI PR review consuming Stage 1 artifacts, zero-LLM human approval sync, fast-track squash/auto-merge, and merged-PR issue label cleanup.
 - **`.github/workflows/reusable-harvest-criteria.yml`** — Weekly dependency/history rubric harvester that discovers stack manifests automatically and opens a criteria refresh PR.
+- **`.github/workflows/reusable-issue-spec-gate.yml`** — Zero-secret `workflow_call` gate that runs `validate-issue-spec` on open `agent:ready` issues, strips the label on missing/hollow specs, and maintains a single idempotent comment.
 - **`tools/zero-pii/` & `actions/zero-pii/`** — Zero-dependency standalone Go scanner (`scan`, `hash-token`) and composite GitHub Action emitting SARIF 2.1.0 + `zero-pii.meta.json`.
 - **`criteria-packs/`** — Versioned YAML rubrics (`core`, `go`, `typescript-react`, `python`, `gcp-cloudrun`, `firebase`, `github-actions`, `ux-screenshots`) validated against JSON Schema (`criteria-packs/schemas/`).
-- **`reviewer/`** — Python engine for config validation, SARIF normalization, deterministic risk scoring, Vertex AI Scout→Judge orchestration, and GitHub App check/review publishing.
+- **`reviewer/`** — Python engine for config validation, issue spec validation (`validate-issue-spec`), SARIF normalization, deterministic risk scoring, Vertex AI Scout→Judge orchestration, and GitHub App check/review publishing.
 - **`skills/`** — Shared, repo-agnostic Remote Antigravity skills (`agent-roster` for delegated subagents, auto-generated direct-coding stack skills `go-standards`/`ts-react-standards`/`python-standards`/`infra-standards`, and `planner-engineer-workflow`) compiled directly against `criteria-packs/`.
 - **`scripts/`** — Multi-repo setup and autonomous bot helpers:
   - [`build-skills.py`](scripts/build-skills.py) — Zero-dependency validator and assembler that compiles `skills/agent-roster` + standalone stack skills from `criteria-packs/` and bundles `bot-gh`/`upload-pr-screenshot` for Remote Antigravity account sync (`save_skill`/`update_skill`).
@@ -107,6 +108,8 @@ Copy the templates from [`examples/`](examples/):
 - [`examples/review-agent.yml`](examples/review-agent.yml) → `.github/review-agent.yml`
 - [`examples/pr-pipeline.yml`](examples/pr-pipeline.yml) → `.github/workflows/pr-pipeline.yml` (pin `@main` to a commit SHA for production)
 - [`examples/harvest-review-criteria.yml`](examples/harvest-review-criteria.yml) → `.github/workflows/harvest-review-criteria.yml`
+- [`examples/issue-spec-gate.yml`](examples/issue-spec-gate.yml) → `.github/workflows/issue-spec-gate.yml` (pin `@main` to a commit SHA for production)
+- [`examples/ISSUE_TEMPLATE/agent-task.md`](examples/ISSUE_TEMPLATE/agent-task.md) → `.github/ISSUE_TEMPLATE/agent-task.md`
 - [`examples/zero-pii.json`](examples/zero-pii.json) → `.zero-pii.json` (if enabling `enable_zero_pii: true`)
 
 ## `.github/review-agent.yml` Reference
@@ -126,6 +129,7 @@ Key sections:
 - `evidence`: `short_circuit_scanners` (e.g., `["gitleaks"]`), `advisory_in_diff_risk_floor`, `blocking_scanner_risk_floor`, prompt bounds.
 - `merge`: `enabled`, `allowed_base_refs`, `merge_method` (`squash`), `cleanup_issue_labels`.
 - `harvest`: `manifests` (optional explicit paths; empty auto-discovers stack manifests) and `output_dir`.
+- `issue_spec_gate`: Optional zero-LLM issue spec gate policy (`enabled`, `ready_label`, `exempt_labels`, required heading/subsections, `remove_ready_label_on_fail`).
 - `required_checks`: CI status check contexts consumed by [`setup-branch-ruleset.sh`](scripts/setup-branch-ruleset.sh).
 
 ## Standalone `zero-pii` CLI
