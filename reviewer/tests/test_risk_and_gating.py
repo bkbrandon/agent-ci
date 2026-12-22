@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from reviewer.config import EvidenceConfig, RiskConfig
+from reviewer.config import EvidenceConfig, RiskConfig, load_review_config
 from reviewer.diff_mapper import compute_diff_stats, parse_unified_diff
 from reviewer.evidence import EvidenceSummary, ScannerFinding, ScannerReport
 from reviewer.models import (
@@ -350,3 +350,44 @@ def test_stage1_evidence_raises_risk_floor_and_fails_closed_on_blocking_scanners
     assert dec.final_risk_score >= 75
     assert dec.requires_human_review is True
     assert dec.summary_findings[0].criterion_id == "STAGE1-SEMGREP"
+
+
+def test_repo_codeowners_protects_skills_and_evals() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    patterns = load_codeowners_patterns(repo_root / ".github" / "CODEOWNERS")
+    cfg = load_review_config(repo_root / ".github" / "review-agent.yml", require_exists=True)
+
+    for protected_path in ("skills/agent-roster/SKILL.md", "evals/reviewer/case.yaml"):
+        stats = DiffStats(files_changed=1, non_test_files_changed=1, non_test_loc_changed=5)
+        det = compute_deterministic_risk(
+            changed_files=[protected_path],
+            stats=stats,
+            codeowners_patterns=patterns,
+        )
+        assert det.touches_codeowners is True
+        assert det.codeowners_matched_paths == [protected_path]
+        assert det.floor_score >= 75
+
+        verdict = _sample_verdict(verdict="APPROVE", score=10, requires_human=False)
+        dec = reconcile_verdict_and_risk(verdict, det, diff_map={})
+        assert dec.final_risk_score >= 75
+        assert dec.final_risk_level == "high"
+        assert dec.requires_human_review is True
+
+        fallback_det = compute_deterministic_risk(
+            changed_files=[protected_path],
+            stats=stats,
+            codeowners_patterns=None,
+            risk_config=cfg.risk,
+        )
+        assert fallback_det.touches_codeowners is True
+        assert fallback_det.floor_score >= 75
+
+    for unprotected_path in ("README.md", "docs/skills/guide.md", "docs/evals/notes.md"):
+        det_unprotected = compute_deterministic_risk(
+            changed_files=[unprotected_path],
+            stats=DiffStats(files_changed=1, non_test_files_changed=0, non_test_loc_changed=0),
+            codeowners_patterns=patterns,
+        )
+        assert det_unprotected.touches_codeowners is False
+        assert det_unprotected.floor_score < 50
