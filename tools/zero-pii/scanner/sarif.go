@@ -1,6 +1,9 @@
 package scanner
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 type sarifLog struct {
 	Schema  string     `json:"$schema"`
@@ -76,7 +79,7 @@ func ToSARIF(violations []Violation) ([]byte, error) {
 	results := make([]sarifResult, 0, len(violations))
 
 	for _, v := range violations {
-		ruleID := "zero-pii/" + string(v.Kind)
+		ruleID := strings.ToValidUTF8("zero-pii/"+string(v.Kind), "\uFFFD")
 		if _, exists := seenRules[ruleID]; !exists {
 			desc := ruleDescriptions[v.Kind]
 			if desc == "" {

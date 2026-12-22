@@ -1,7 +1,6 @@
 package scanner
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -198,13 +197,21 @@ func (s *Scanner) ScanContent(relPath string, content []byte) []Violation {
 	checkDriveIDs := s.cfg.CheckDriveIDs == nil || *s.cfg.CheckDriveIDs
 
 	var violations []Violation
-	sc := bufio.NewScanner(bytes.NewReader(content))
-	sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
-
 	lineNum := 0
-	for sc.Scan() {
+	for rest := content; len(rest) > 0; {
+		var rawLine []byte
+		if idx := bytes.IndexByte(rest, '\n'); idx >= 0 {
+			rawLine = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			rawLine = rest
+			rest = nil
+		}
+		if len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\r' {
+			rawLine = rawLine[:len(rawLine)-1]
+		}
 		lineNum++
-		line := sc.Text()
+		line := string(rawLine)
 
 		// 1. Check email addresses against allowlist (and zero-email paths).
 		for _, loc := range emailCandidateRe.FindAllStringIndex(line, -1) {
