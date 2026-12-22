@@ -171,10 +171,14 @@ jobs:
                 IFS=',' read -r -a dirs_arr <<<"${GO_DIRS}"
                 for raw_dir in "${dirs_arr[@]}"; do
                   dir="$(echo "${raw_dir}" | xargs)"
-                  dir="${dir#./}"
-                  dir="${dir%/}"
                   if [[ -z "${dir}" ]]; then
                     continue
+                  fi
+                  if [[ "${dir}" != "." && "${dir}" != "./" ]]; then
+                    dir="${dir#./}"
+                    dir="${dir%/}"
+                  else
+                    dir="."
                   fi
                   if [[ "${dir}" == "." ]]; then
                     if printf '%s\n' "${changed_files}" | grep -Eq '(\.go$|(^|/)go\.(mod|sum)$)'; then
@@ -339,15 +343,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Restore pip cache for Semgrep (read-only)
-        if: ${{ inputs.enable_semgrep }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: semgrep-pip-${{ runner.os }}-1.189.0
-          restore-keys: |
-            semgrep-pip-${{ runner.os }}-
-
       - name: SAST (Semgrep CE)
         if: ${{ inputs.enable_semgrep }}
         id: semgrep
@@ -359,7 +354,7 @@ jobs:
           SEMGREP_SEND_METRICS: 'off'
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check semgrep==1.189.0
+          python -m pip install --no-cache-dir --disable-pip-version-check semgrep==1.189.0
 
           sarif_path="${RUNNER_TEMP}/evidence/semgrep.sarif"
           meta_path="${RUNNER_TEMP}/evidence/semgrep.meta.json"
@@ -611,8 +606,9 @@ jobs:
             ~/.cache/go-build
           key: setup-go-${{ runner.os }}-x64-ubuntu26-go-${{ inputs.go_version }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
+            setup-go-${{ runner.os }}-x64-ubuntu26-go-${{ inputs.go_version }}
+            setup-go-${{ runner.os }}-x64-ubuntu24-go-${{ inputs.go_version }}
             setup-go-${{ runner.os }}-x64-
-            setup-go-${{ runner.os }}-
 
       - name: Go Security (govulncheck & gosec)
         if: ${{ steps.scope.outputs.run_go == 'true' }}
