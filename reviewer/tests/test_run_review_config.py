@@ -1340,4 +1340,71 @@ def test_execute_pr_review_hoists_static_context_and_criteria_out_of_turn_prompt
     assert '"why":' not in captured["prompt"]
 
 
+def test_scout_404_fallback_attributes_token_usage_to_effective_model(tmp_path: Path) -> None:
+    tools = build_workspace_tools(
+        pr_workspace=tmp_path,
+        base_ref="origin/main",
+        head_ref="HEAD",
+        full_diff_text="",
+        diff_map={},
+    )
+    scout_report = ScoutReport(draft_verdict=_make_verdict(), needs_deep_judge=False)
+    calls: list[str] = []
+
+    class _FallbackAgent:
+        def __init__(self, cfg: Any) -> None:
+            self._model_name = cfg.model if isinstance(cfg.model, str) else cfg.model.name
+
+        async def __aenter__(self) -> "_FallbackAgent":
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+            return False
+
+        async def chat(self, _prompt: str) -> Any:
+            calls.append(self._model_name)
+            if self._model_name == "gemini-4-neon":
+                raise RuntimeError("HTTP 404: model not_found")
+
+            class _Resp:
+                stop_reason = StopReason.UNSPECIFIED
+                usage_metadata = SimpleNamespace(
+                    prompt_token_count=10_000,
+                    cached_content_token_count=4_000,
+                    candidates_token_count=1_000,
+                    thoughts_token_count=0,
+                    total_token_count=11_000,
+                )
+
+                async def structured_output(self) -> Any:
+                    return scout_report
+
+            return _Resp()
+
+    verdict, orch = asyncio.run(
+        orchestrate_scout_and_judge(
+            prompt="REVIEW BASE",
+            changed_paths=["README.md"],
+            det_risk=_make_det_risk(non_test_files=0, test_files=1),
+            pr_workspace=tmp_path,
+            skills_dir=DEFAULT_SKILLS_DIR,
+            tools=tools,
+            scout_model="gemini-4-neon",
+            judge_model="gemini-4-carbon",
+            repo="example/sample-repo",
+            gcp_project="test-gcp-project",
+            agent_cls=_FallbackAgent,
+        )
+    )
+    assert verdict.verdict == "APPROVE"
+    assert calls == ["gemini-4-neon", FALLBACK_REVIEW_MODEL]
+    assert orch["scout_model"] == FALLBACK_REVIEW_MODEL
+    scout_usage = orch["token_usage"]["scout"]
+    assert scout_usage["model"] == FALLBACK_REVIEW_MODEL
+    # Priced at gemini-4-hydrogen ($1.50/M uncached, $0.075/M cached, $7.50/M out), not gemini-4-neon ($3/$0.15/$15).
+    # 6k*$1.50/1M ($0.009) + 4k*$0.075/1M ($0.0003) + 1k*$7.50/1M ($0.0075) = $0.0168
+    assert scout_usage["estimated_cost_usd"] == 0.0168
+
+
+
 

@@ -289,6 +289,7 @@ async def run_structured_chat_with_fallback(
     fallback_model: str = FALLBACK_REVIEW_MODEL,
     finalize_prompt: str = FINALIZE_VERDICT_PROMPT,
     usage_sink: dict[str, int] | None = None,
+    effective_model_out: list[str] | None = None,
 ) -> Any:
     """Run structured chat with finalize recovery and single retry to fallback_model on 404/NOT_FOUND."""
 
@@ -319,12 +320,16 @@ async def run_structured_chat_with_fallback(
                 fin_resp = await fin_agent.chat(finalize_prompt)
                 out = await fin_resp.structured_output()
                 _accumulate_usage(usage_sink, getattr(fin_resp, "usage_metadata", None))
+        if effective_model_out is not None:
+            effective_model_out[:] = [model_name]
         return out
 
     try:
         return await _run_once(primary_model)
     except Exception as exc:
         if primary_model != fallback_model and is_model_not_found_error(exc):
+            if usage_sink is not None:
+                usage_sink.clear()
             sys.stderr.write(
                 f"[reviewer] Model {primary_model!r} unavailable ({exc}); "
                 f"falling back to {fallback_model!r}.\n"
@@ -1146,6 +1151,7 @@ async def orchestrate_scout_and_judge(
         )
 
     scout_prompt = build_scout_prompt(prompt, prompt_registry=reg)
+    scout_effective_model: list[str] = [scout_model]
     scout_raw = await chat_runner(
         scout_prompt,
         primary_model=scout_model,
@@ -1155,17 +1161,19 @@ async def orchestrate_scout_and_judge(
         fallback_model=FALLBACK_REVIEW_MODEL,
         finalize_prompt=reg.get("finalize_scout"),
         usage_sink=scout_usage,
+        effective_model_out=scout_effective_model,
     )
     if scout_raw is None:
         raise RuntimeError("Phase-1 Context Scout finished without structured_output payload")
 
+    eff_scout_model = scout_effective_model[-1] if scout_effective_model else scout_model
     scout_report = (
         scout_raw
         if isinstance(scout_raw, ScoutReport)
         else ScoutReport.model_validate(scout_raw)
     )
     run_judge, judge_reason = should_run_deep_judge(
-        scout_model=scout_model,
+        scout_model=eff_scout_model,
         judge_model=judge_model,
         changed_paths=changed_paths,
         det_risk=det_risk,
@@ -1175,7 +1183,7 @@ async def orchestrate_scout_and_judge(
         extra_test_paths=extra_test_paths,
     )
     base_meta: dict[str, Any] = {
-        "scout_model": scout_model,
+        "scout_model": eff_scout_model,
         "judge_reason": judge_reason,
         "scout_needs_deep_judge": scout_report.needs_deep_judge,
         "caller_context_notes_count": len(scout_report.caller_context_notes),
@@ -1195,7 +1203,7 @@ async def orchestrate_scout_and_judge(
             "judge_model": None,
             "judge_fallback_used": False,
             "token_usage": _build_token_usage_summary(
-                scout_model=scout_model,
+                scout_model=eff_scout_model,
                 scout_raw=scout_usage,
             ),
         }
@@ -1230,7 +1238,7 @@ async def orchestrate_scout_and_judge(
             "judge_fallback_used": True,
             "judge_fallback_reason": reason,
             "token_usage": _build_token_usage_summary(
-                scout_model=scout_model,
+                scout_model=eff_scout_model,
                 scout_raw=scout_usage,
                 judge_model=judge_model,
                 judge_raw=judge_usage,
@@ -1276,7 +1284,7 @@ async def orchestrate_scout_and_judge(
         "judge_model": judge_model,
         "judge_fallback_used": False,
         "token_usage": _build_token_usage_summary(
-            scout_model=scout_model,
+            scout_model=eff_scout_model,
             scout_raw=scout_usage,
             judge_model=judge_model,
             judge_raw=judge_usage,
