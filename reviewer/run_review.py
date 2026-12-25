@@ -71,7 +71,11 @@ from reviewer.models import (
     ScoutReport,
     TestAssessment,
 )
-from reviewer.prompts import PromptRegistry, load_prompt_registry
+from reviewer.prompts import (
+    PromptRegistry,
+    flatten_system_instructions,
+    load_prompt_registry,
+)
 from reviewer.risk import (
     DEFAULT_RISK_THRESHOLD,
     compute_deterministic_risk,
@@ -102,6 +106,106 @@ _BUDGET_EXCEEDED_STOP_REASONS = frozenset(
         StopReason.MAX_TOTAL_TOKENS_EXCEEDED,
     }
 )
+# Global Standard Vertex AI USD rates per 1M tokens: (uncached_input, cached_input, output_and_thinking).
+_MODEL_PRICING_PER_MTOK: Mapping[str, tuple[float, float, float]] = {
+    "gemini-4-neon": (3.00, 0.15, 15.00),
+    "gemini-4-hydrogen": (1.50, 0.075, 7.50),
+    "gemini-helium": (1.50, 0.075, 7.50),
+    "gemini-4-carbon": (4.00, 0.20, 20.00),
+    "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
+}
+_USAGE_COUNTER_FIELDS = (
+    "prompt_token_count",
+    "cached_content_token_count",
+    "candidates_token_count",
+    "thoughts_token_count",
+    "total_token_count",
+)
+
+
+def _positive_int(value: Any) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return 0
+
+
+def _accumulate_usage(usage_sink: dict[str, int] | None, meta: Any) -> None:
+    """Safely accumulate SDK UsageMetadata counters into usage_sink."""
+    if usage_sink is None or meta is None:
+        return
+    for field in _USAGE_COUNTER_FIELDS:
+        raw = meta.get(field) if isinstance(meta, Mapping) else getattr(meta, field, None)
+        val = _positive_int(raw)
+        if val:
+            usage_sink[field] = usage_sink.get(field, 0) + val
+
+
+def summarize_token_usage(
+    raw: Mapping[str, int] | None,
+    *,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Summarize raw UsageMetadata counters with cache-hit ratio and estimated USD cost."""
+    data = raw or {}
+    prompt_tokens = _positive_int(data.get("prompt_token_count"))
+    cached_tokens = min(_positive_int(data.get("cached_content_token_count")), prompt_tokens)
+    uncached_input_tokens = max(0, prompt_tokens - cached_tokens)
+    output_tokens = _positive_int(data.get("candidates_token_count"))
+    thinking_tokens = _positive_int(data.get("thoughts_token_count"))
+    raw_total = _positive_int(data.get("total_token_count"))
+    total_tokens = raw_total if raw_total > 0 else (prompt_tokens + output_tokens + thinking_tokens)
+    cache_hit_ratio = round(cached_tokens / prompt_tokens, 4) if prompt_tokens > 0 else 0.0
+
+    est_cost: float | None = None
+    norm_model = (model_name or "").strip().lower()
+    rates = _MODEL_PRICING_PER_MTOK.get(norm_model)
+    if rates is not None:
+        in_rate, cached_rate, out_rate = rates
+        est_cost = round(
+            (
+                uncached_input_tokens * in_rate
+                + cached_tokens * cached_rate
+                + (output_tokens + thinking_tokens) * out_rate
+            )
+            / 1_000_000.0,
+            6,
+        )
+
+    return {
+        "model": model_name,
+        "prompt_tokens": prompt_tokens,
+        "cached_tokens": cached_tokens,
+        "uncached_input_tokens": uncached_input_tokens,
+        "output_tokens": output_tokens,
+        "thinking_tokens": thinking_tokens,
+        "total_tokens": total_tokens,
+        "cache_hit_ratio": cache_hit_ratio,
+        "estimated_cost_usd": est_cost,
+    }
+
+
+def _format_trusted_repo_context(repo_context_text: str) -> str:
+    """Wrap trusted repository context in escaped boundary tags."""
+    clean = repo_context_text.strip()
+    if not clean:
+        return ""
+    escaped = re.sub(
+        r"</trusted_repo_context",
+        lambda _m: "<\\/trusted_repo_context",
+        clean,
+        flags=re.IGNORECASE,
+    )
+    return f"<trusted_repo_context>\n{escaped}\n</trusted_repo_context>"
+
+
+def _serialize_criteria_catalog(criteria: Iterable[Criterion]) -> str:
+    """Serialize criteria deterministically in compact JSON for cache-stable prefixes."""
+    ordered = sorted(criteria, key=lambda c: c.id)
+    return json.dumps(
+        [c.model_dump() for c in ordered],
+        separators=(",", ":"),
+        sort_keys=True,
+    )
 
 
 def resolve_model_backend_env(
@@ -184,6 +288,8 @@ async def run_structured_chat_with_fallback(
     agent_cls: Any = Agent,
     fallback_model: str = FALLBACK_REVIEW_MODEL,
     finalize_prompt: str = FINALIZE_VERDICT_PROMPT,
+    usage_sink: dict[str, int] | None = None,
+    effective_model_out: list[str] | None = None,
 ) -> Any:
     """Run structured chat with finalize recovery and single retry to fallback_model on 404/NOT_FOUND."""
 
@@ -193,6 +299,7 @@ async def run_structured_chat_with_fallback(
         async with agent_cls(agent_cfg) as agent:
             response = await agent.chat(prompt)
             out = await response.structured_output()
+            _accumulate_usage(usage_sink, getattr(response, "usage_metadata", None))
             stop_reason = getattr(response, "stop_reason", None)
             if out is None and stop_reason not in _BUDGET_EXCEEDED_STOP_REASONS:
                 sys.stderr.write(
@@ -201,6 +308,7 @@ async def run_structured_chat_with_fallback(
                 )
                 followup = await agent.chat(finalize_prompt)
                 out = await followup.structured_output()
+                _accumulate_usage(usage_sink, getattr(followup, "usage_metadata", None))
                 stop_reason = getattr(followup, "stop_reason", None)
 
         if out is None and build_finalize_cfg_for_model is not None:
@@ -211,12 +319,17 @@ async def run_structured_chat_with_fallback(
             async with agent_cls(finalize_cfg) as fin_agent:
                 fin_resp = await fin_agent.chat(finalize_prompt)
                 out = await fin_resp.structured_output()
+                _accumulate_usage(usage_sink, getattr(fin_resp, "usage_metadata", None))
+        if effective_model_out is not None:
+            effective_model_out[:] = [model_name]
         return out
 
     try:
         return await _run_once(primary_model)
     except Exception as exc:
         if primary_model != fallback_model and is_model_not_found_error(exc):
+            if usage_sink is not None:
+                usage_sink.clear()
             sys.stderr.write(
                 f"[reviewer] Model {primary_model!r} unavailable ({exc}); "
                 f"falling back to {fallback_model!r}.\n"
@@ -398,8 +511,10 @@ def build_agent_config(
     role_instructions: str | None = None,
     prompt_registry: PromptRegistry | None = None,
     system_prompt_name: str = "single_system",
+    repo_context_text: str = "",
+    static_criteria: Iterable[Criterion] = (),
 ) -> LocalAgentConfig:
-    """Construct a strict read-only LocalAgentConfig for PR code review."""
+    """Construct a strict read-only LocalAgentConfig with a cache-stable system prefix."""
     ws_abs = str(pr_workspace.resolve())
     reg = prompt_registry or load_prompt_registry()
     trust_boundary = reg.get("trust_boundary")
@@ -428,6 +543,22 @@ def build_agent_config(
         skills_root = skills_dir.resolve().parent
     else:
         skills_root = skills_dir.resolve()
+    formatted_repo_ctx = _format_trusted_repo_context(repo_context_text)
+    if formatted_repo_ctx:
+        sections.append(
+            SystemInstructionSection(
+                title="trusted_repo_context",
+                content=formatted_repo_ctx,
+            )
+        )
+    criteria_list = list(static_criteria)
+    if criteria_list:
+        sections.append(
+            SystemInstructionSection(
+                title="repository_review_criteria",
+                content=_serialize_criteria_catalog(criteria_list),
+            )
+        )
     sys_instructions = TemplatedSystemInstructions(
         identity=reg.render("reviewer_identity", repo=repo),
         sections=sections,
@@ -439,9 +570,27 @@ def build_agent_config(
         else (ThinkingLevel.HIGH if high_scrutiny else ThinkingLevel.MEDIUM)
     )
 
+    # Keep tool declarations and capabilities identical across main and finalize_only runs so
+    # Vertex AI / Gemini 4 implicit prompt caching stays warm on resumed finalize turns.
+    if judge_only_tools:
+        cfg_tools = [fn for fn in tools if getattr(fn, "__name__", "") == "read_pr_diff"]
+        capabilities = CapabilitiesConfig(
+            enable_subagents=False,
+            enabled_tools=[BuiltinTools.VIEW_FILE],
+        )
+    else:
+        cfg_tools = tools
+        capabilities = CapabilitiesConfig(
+            enable_subagents=False,
+            enabled_tools=[
+                BuiltinTools.VIEW_FILE,
+                BuiltinTools.LIST_DIR,
+                BuiltinTools.SEARCH_DIR,
+                BuiltinTools.FIND_FILE,
+            ],
+        )
+
     if finalize_only:
-        cfg_tools: list[Any] = []
-        capabilities = CapabilitiesConfig(enable_subagents=False, enabled_tools=[])
         policies = [
             policy.deny_all(),
             policy.allow(BuiltinTools.FINISH.value),
@@ -452,11 +601,6 @@ def build_agent_config(
             scope=BudgetScope.FORWARD_LOOKING,
         )
     elif judge_only_tools:
-        cfg_tools = [fn for fn in tools if getattr(fn, "__name__", "") == "read_pr_diff"]
-        capabilities = CapabilitiesConfig(
-            enable_subagents=False,
-            enabled_tools=[BuiltinTools.VIEW_FILE],
-        )
         policies = [
             policy.workspace_only([ws_abs]),
             policy.deny_all(),
@@ -470,16 +614,6 @@ def build_agent_config(
             max_tool_calls=max_tool_calls,
         )
     else:
-        cfg_tools = tools
-        capabilities = CapabilitiesConfig(
-            enable_subagents=False,
-            enabled_tools=[
-                BuiltinTools.VIEW_FILE,
-                BuiltinTools.LIST_DIR,
-                BuiltinTools.SEARCH_DIR,
-                BuiltinTools.FIND_FILE,
-            ],
-        )
         policies = [
             policy.workspace_only([ws_abs]),
             policy.deny_all(),
@@ -546,6 +680,7 @@ def build_review_prompt(
     risk_threshold: int = DEFAULT_RISK_THRESHOLD,
     repo_context_text: str = "",
     evidence: EvidenceSummary | None = None,
+    criteria_in_system: bool = False,
 ) -> str:
     """Assemble structured PR context, Stage 1 evidence, and applicable criteria."""
     pr_number = pr_data.get("number")
@@ -576,16 +711,11 @@ def build_review_prompt(
         issues_section = "\n\n".join(parts)
 
     repo_context_section = ""
-    if repo_context_text.strip():
-        escaped_ctx = re.sub(
-            r"</trusted_repo_context",
-            lambda _m: "<\\/trusted_repo_context",
-            repo_context_text.strip(),
-            flags=re.IGNORECASE,
-        )
+    formatted_repo_ctx = _format_trusted_repo_context(repo_context_text)
+    if formatted_repo_ctx:
         repo_context_section = (
             "\n## Trusted Repository Engineering Context\n"
-            f"<trusted_repo_context>\n{escaped_ctx}\n</trusted_repo_context>\n"
+            f"{formatted_repo_ctx}\n"
         )
 
     scanner_evidence_section = ""
@@ -597,9 +727,13 @@ def build_review_prompt(
             f"<untrusted_scanner_evidence_json>\n{evidence.prompt_json}\n</untrusted_scanner_evidence_json>\n"
         )
 
-    criteria_json = json.dumps(
-        [c.model_dump() for c in matched_criteria], indent=2
-    )
+    if criteria_in_system:
+        criteria_json = json.dumps(
+            sorted(c.id for c in matched_criteria),
+            separators=(",", ":"),
+        )
+    else:
+        criteria_json = _serialize_criteria_catalog(matched_criteria)
 
     prior_open_txt = "None."
     if open_bot_threads:
@@ -789,7 +923,7 @@ def build_judge_prompt(
     scout_json = re.sub(
         r"</untrusted_scout_report_json",
         lambda _m: "<\\/untrusted_scout_report_json",
-        scout_report.model_dump_json(indent=2),
+        scout_report.model_dump_json(),
         flags=re.IGNORECASE,
     )
     rendered = reg.render(
@@ -867,6 +1001,50 @@ def build_short_circuit_verdict(
     )
 
 
+def _build_token_usage_summary(
+    *,
+    scout_model: str,
+    scout_raw: Mapping[str, int],
+    judge_model: str | None = None,
+    judge_raw: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
+    """Combine Scout and optional Judge token/cache counters into a single summary."""
+    scout_summary = summarize_token_usage(scout_raw, model_name=scout_model)
+    judge_summary = (
+        summarize_token_usage(judge_raw, model_name=judge_model)
+        if judge_model is not None and judge_raw is not None
+        else None
+    )
+    active = [scout_summary] + ([judge_summary] if judge_summary is not None else [])
+    prompt_tokens = sum(p["prompt_tokens"] for p in active)
+    cached_tokens = sum(p["cached_tokens"] for p in active)
+    uncached_input_tokens = sum(p["uncached_input_tokens"] for p in active)
+    output_tokens = sum(p["output_tokens"] for p in active)
+    thinking_tokens = sum(p["thinking_tokens"] for p in active)
+    total_tokens = sum(p["total_tokens"] for p in active)
+    cache_hit_ratio = round(cached_tokens / prompt_tokens, 4) if prompt_tokens > 0 else 0.0
+    costs = [p["estimated_cost_usd"] for p in active]
+    est_cost = (
+        round(sum(c for c in costs if c is not None), 6)
+        if all(c is not None for c in costs)
+        else None
+    )
+    return {
+        "scout": scout_summary,
+        "judge": judge_summary,
+        "total": {
+            "prompt_tokens": prompt_tokens,
+            "cached_tokens": cached_tokens,
+            "uncached_input_tokens": uncached_input_tokens,
+            "output_tokens": output_tokens,
+            "thinking_tokens": thinking_tokens,
+            "total_tokens": total_tokens,
+            "cache_hit_ratio": cache_hit_ratio,
+            "estimated_cost_usd": est_cost,
+        },
+    }
+
+
 async def orchestrate_scout_and_judge(
     *,
     prompt: str,
@@ -888,10 +1066,16 @@ async def orchestrate_scout_and_judge(
     agent_cls: Any = Agent,
     chat_runner: Callable[..., Awaitable[Any]] = run_structured_chat_with_fallback,
     prompt_registry: PromptRegistry | None = None,
+    repo_context_text: str = "",
+    static_criteria: Iterable[Criterion] = (),
 ) -> tuple[PRReviewVerdict, dict[str, Any]]:
     """Run Phase-1 Scout (`ScoutReport`) and escalate selectively to Phase-2 Judge (`PRReviewVerdict`)."""
     reg = prompt_registry or load_prompt_registry()
+    static_criteria_tuple = tuple(static_criteria)
     scout_conv_ids: dict[str, str] = {}
+    scout_usage: dict[str, int] = {}
+    judge_usage: dict[str, int] = {}
+    phase_system_chars: dict[str, int] = {}
 
     def _scout_cid(model_name: str) -> str:
         return scout_conv_ids.setdefault(model_name, f"scout-{uuid.uuid4().hex}")
@@ -899,6 +1083,7 @@ async def orchestrate_scout_and_judge(
     def _build_phase_cfg(
         model_name: str,
         *,
+        phase_key: str,
         conv_id: str,
         finalize_only: bool,
         high_scrutiny: bool,
@@ -909,7 +1094,7 @@ async def orchestrate_scout_and_judge(
         judge_only_tools: bool,
         system_prompt_name: str,
     ) -> LocalAgentConfig:
-        return build_agent_config(
+        cfg = build_agent_config(
             pr_workspace=pr_workspace,
             skills_dir=skills_dir,
             tools=tools,
@@ -934,7 +1119,14 @@ async def orchestrate_scout_and_judge(
             judge_only_tools=judge_only_tools,
             prompt_registry=reg,
             system_prompt_name=system_prompt_name,
+            repo_context_text=repo_context_text,
+            static_criteria=static_criteria_tuple,
         )
+        if not finalize_only:
+            phase_system_chars[phase_key] = len(
+                flatten_system_instructions(cfg.system_instructions)
+            )
+        return cfg
 
     scout_high_scrutiny = (
         scout_model == judge_model and det_risk.touches_codeowners
@@ -946,6 +1138,7 @@ async def orchestrate_scout_and_judge(
     def _scout_cfg(model_name: str, *, finalize_only: bool) -> LocalAgentConfig:
         return _build_phase_cfg(
             model_name,
+            phase_key="scout",
             conv_id=_scout_cid(model_name),
             finalize_only=finalize_only,
             high_scrutiny=scout_high_scrutiny,
@@ -958,6 +1151,7 @@ async def orchestrate_scout_and_judge(
         )
 
     scout_prompt = build_scout_prompt(prompt, prompt_registry=reg)
+    scout_effective_model: list[str] = [scout_model]
     scout_raw = await chat_runner(
         scout_prompt,
         primary_model=scout_model,
@@ -966,17 +1160,20 @@ async def orchestrate_scout_and_judge(
         agent_cls=agent_cls,
         fallback_model=FALLBACK_REVIEW_MODEL,
         finalize_prompt=reg.get("finalize_scout"),
+        usage_sink=scout_usage,
+        effective_model_out=scout_effective_model,
     )
     if scout_raw is None:
         raise RuntimeError("Phase-1 Context Scout finished without structured_output payload")
 
+    eff_scout_model = scout_effective_model[-1] if scout_effective_model else scout_model
     scout_report = (
         scout_raw
         if isinstance(scout_raw, ScoutReport)
         else ScoutReport.model_validate(scout_raw)
     )
     run_judge, judge_reason = should_run_deep_judge(
-        scout_model=scout_model,
+        scout_model=eff_scout_model,
         judge_model=judge_model,
         changed_paths=changed_paths,
         det_risk=det_risk,
@@ -986,10 +1183,12 @@ async def orchestrate_scout_and_judge(
         extra_test_paths=extra_test_paths,
     )
     base_meta: dict[str, Any] = {
-        "scout_model": scout_model,
+        "scout_model": eff_scout_model,
         "judge_reason": judge_reason,
         "scout_needs_deep_judge": scout_report.needs_deep_judge,
         "caller_context_notes_count": len(scout_report.caller_context_notes),
+        "prefix_cache_enabled": bool(repo_context_text.strip() or static_criteria_tuple),
+        "static_system_chars": dict(phase_system_chars),
         "prompt_hashes": {
             "reviewer_identity": reg.hash("reviewer_identity"),
             "scout_system": reg.hash("scout_system"),
@@ -1003,6 +1202,10 @@ async def orchestrate_scout_and_judge(
             "mode": "scout_only",
             "judge_model": None,
             "judge_fallback_used": False,
+            "token_usage": _build_token_usage_summary(
+                scout_model=eff_scout_model,
+                scout_raw=scout_usage,
+            ),
         }
 
     judge_conv_id = f"judge-{uuid.uuid4().hex}"
@@ -1014,6 +1217,7 @@ async def orchestrate_scout_and_judge(
     def _judge_cfg(model_name: str, *, finalize_only: bool) -> LocalAgentConfig:
         return _build_phase_cfg(
             model_name,
+            phase_key="judge",
             conv_id=judge_conv_id,
             finalize_only=finalize_only,
             high_scrutiny=det_risk.touches_codeowners,
@@ -1028,10 +1232,17 @@ async def orchestrate_scout_and_judge(
     def _fallback_result(reason: str) -> tuple[PRReviewVerdict, dict[str, Any]]:
         return scout_report.draft_verdict, {
             **base_meta,
+            "static_system_chars": dict(phase_system_chars),
             "mode": "scout_fallback",
             "judge_model": judge_model,
             "judge_fallback_used": True,
             "judge_fallback_reason": reason,
+            "token_usage": _build_token_usage_summary(
+                scout_model=eff_scout_model,
+                scout_raw=scout_usage,
+                judge_model=judge_model,
+                judge_raw=judge_usage,
+            ),
         }
 
     try:
@@ -1043,6 +1254,7 @@ async def orchestrate_scout_and_judge(
             agent_cls=agent_cls,
             fallback_model=judge_model,
             finalize_prompt=reg.get("finalize_verdict"),
+            usage_sink=judge_usage,
         )
     except Exception as exc:
         if is_model_not_found_error(exc):
@@ -1067,9 +1279,16 @@ async def orchestrate_scout_and_judge(
     )
     return verdict, {
         **base_meta,
+        "static_system_chars": dict(phase_system_chars),
         "mode": "scout_plus_judge",
         "judge_model": judge_model,
         "judge_fallback_used": False,
+        "token_usage": _build_token_usage_summary(
+            scout_model=eff_scout_model,
+            scout_raw=scout_usage,
+            judge_model=judge_model,
+            judge_raw=judge_usage,
+        ),
     }
 
 
@@ -1247,6 +1466,8 @@ async def execute_pr_review(
                 except RuntimeError:
                     pass
 
+            # Hoist static repo context and full criteria catalog into system_instructions
+            # so Vertex AI implicit prefix caching stays warm across PRs and rounds.
             prompt = build_review_prompt(
                 pr_data=pr_data,
                 linked_issues=linked_issues,
@@ -1261,8 +1482,9 @@ async def execute_pr_review(
                 full_diff_text=full_diff_text,
                 prompt_registry=prompt_reg,
                 risk_threshold=eff_threshold,
-                repo_context_text=repo_context_text,
+                repo_context_text="",
                 evidence=evidence,
+                criteria_in_system=bool(all_criteria),
             )
 
             tools = build_workspace_tools(
@@ -1295,6 +1517,8 @@ async def execute_pr_review(
                     has_prior_threads=bool(open_bot_threads),
                     extra_test_paths=cfg.risk.extra_test_paths,
                     prompt_registry=prompt_reg,
+                    repo_context_text=repo_context_text,
+                    static_criteria=all_criteria,
                 )
 
         sys.stderr.write(
