@@ -710,6 +710,14 @@ def test_cli_harvest_telemetry_output_and_validation(
     assert cli.main(["harvest-telemetry", "--repos", "", "--output", str(link)]) == 1
     assert "symlink" in capsys.readouterr().err
 
+    # Reject symlinked parent directory before Path.resolve().
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link_dir"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    assert cli.main(["harvest-telemetry", "--repos", "", "--output", str(link_dir / "ledger.json")]) == 1
+    assert "parent directory must not be a symlink" in capsys.readouterr().err
+
     # Reject directory output target.
     assert cli.main(["harvest-telemetry", "--repos", "", "--output", str(tmp_path)]) == 1
     assert "directory" in capsys.readouterr().err

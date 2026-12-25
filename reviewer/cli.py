@@ -502,12 +502,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.output.is_symlink():
                 sys.stderr.write("harvest-telemetry error: --output path must not be a symlink\n")
                 return 1
+            if args.output.parent.is_symlink():
+                sys.stderr.write("harvest-telemetry error: --output parent directory must not be a symlink\n")
+                return 1
             output_path = args.output.resolve()
             if output_path.is_dir():
                 sys.stderr.write("harvest-telemetry error: --output path must be a file, not a directory\n")
-                return 1
-            if output_path.parent.is_symlink():
-                sys.stderr.write("harvest-telemetry error: --output parent directory must not be a symlink\n")
                 return 1
         ledger = collect_telemetry_ledger(
             repos=repos_arg,
