@@ -188,6 +188,34 @@ def _build_parser() -> argparse.ArgumentParser:
     p_spec.add_argument("--dry-run", action="store_true", help="Evaluate without making GitHub API calls")
     p_spec.add_argument("--exit-zero-on-fail", action="store_true", help="Exit 0 after applying fail mutations")
 
+    p_tel = sub.add_parser(
+        "harvest-telemetry",
+        help="Extract a stateless, zero-PII multi-repo Named Failure Mode Ledger",
+    )
+    p_tel.add_argument("--since-days", type=int, default=14, help="Sliding window width in days (default: 14)")
+    p_tel.add_argument(
+        "--window-offset-days",
+        type=int,
+        default=0,
+        help="Window end offset in days before now (default: 0)",
+    )
+    p_tel.add_argument(
+        "--repos",
+        default=None,
+        help="Optional comma-separated owner/repo allowlist (defaults to RSI_TELEMETRY_REPOS env)",
+    )
+    p_tel.add_argument(
+        "--human-reviewers",
+        default=os.environ.get("HUMAN_REVIEWER_LOGIN", ""),
+        help="Optional comma-separated human reviewer logins",
+    )
+    p_tel.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional JSON output file path (defaults to stdout)",
+    )
+
     return parser
 
 
@@ -459,6 +487,41 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 1 if (result.action == "fail" and not args.exit_zero_on_fail) else 0
+
+    if args.command == "harvest-telemetry":
+        from reviewer.telemetry import collect_telemetry_ledger
+
+        if args.since_days < 1 or args.window_offset_days < 0:
+            sys.stderr.write(
+                "harvest-telemetry error: --since-days must be >= 1 and --window-offset-days must be >= 0\n"
+            )
+            return 1
+        repos_arg = None if args.repos is None else _parse_csv(args.repos)
+        output_path: Path | None = None
+        if args.output is not None:
+            if args.output.is_symlink():
+                sys.stderr.write("harvest-telemetry error: --output path must not be a symlink\n")
+                return 1
+            if args.output.parent.is_symlink():
+                sys.stderr.write("harvest-telemetry error: --output parent directory must not be a symlink\n")
+                return 1
+            output_path = args.output.resolve()
+            if output_path.is_dir():
+                sys.stderr.write("harvest-telemetry error: --output path must be a file, not a directory\n")
+                return 1
+        ledger = collect_telemetry_ledger(
+            repos=repos_arg,
+            since_days=args.since_days,
+            window_offset_days=args.window_offset_days,
+            human_reviewers=_parse_csv(args.human_reviewers),
+        )
+        encoded = json.dumps(ledger, indent=2)
+        if output_path is not None:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(encoded + "\n", encoding="utf-8")
+        else:
+            print(encoded)
+        return 0
 
     return 1
 
