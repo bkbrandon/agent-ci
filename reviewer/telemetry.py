@@ -704,6 +704,180 @@ def _extract_bot_metas(
     return metas, latest, max_round
 
 
+@dataclass(frozen=True)
+class _PRSignals:
+    """Normalized per-PR KPI flags and failure-mode occurrences."""
+
+    reviewed: bool = False
+    max_round: int = 0
+    round1_clean: bool = False
+    multi_round: bool = False
+    has_red_green_witness: bool = False
+    reopen_events: int = 0
+    stage1_blocking_events: int = 0
+    human_dismissal_events: int = 0
+    mode_events: tuple[tuple[str, str, str], ...] = ()
+
+
+def _fetch_pr_artifacts(
+    client: TelemetryGitHubClient,
+    pr_num: int,
+) -> tuple[list[Any], list[Any], list[Any], list[Any], int]:
+    """Fetch PR files, reviews, review threads, and issue comments with per-call error counting."""
+    errors = 0
+    fetched: list[list[Any]] = []
+    for getter in (
+        client.list_pull_files,
+        client.list_pull_reviews,
+        client.list_review_threads,
+        client.list_issue_comments,
+    ):
+        try:
+            raw = getter(pr_num) or []
+        except Exception:
+            raw = []
+            errors += 1
+        fetched.append(raw if isinstance(raw, list) else [])
+    return fetched[0], fetched[1], fetched[2], fetched[3], errors
+
+
+def _extract_pr_signals(
+    *,
+    pr_body: Any,
+    files: list[Any],
+    reviews: list[Any],
+    threads: list[Any],
+    issue_comments: list[Any],
+    human_norm_set: frozenset[str],
+    repo_known_bots: Iterable[str],
+) -> _PRSignals:
+    """Extract normalized KPI flags and deduplicated failure-mode events for one merged PR."""
+    dom_stack = _dominant_stack(files)
+    mode_events: list[tuple[str, str, str]] = []
+    stage1_blocking_events = 0
+    human_dismissal_events = 0
+    reopen_events = 0
+
+    # Red->Green witness check (merged non-fork PR body or trusted author comments).
+    has_witness = _has_red_green_witness(pr_body)
+    if not has_witness:
+        for comment in issue_comments:
+            if not isinstance(comment, dict):
+                continue
+            user = comment.get("user")
+            if _is_trusted_bot_actor(user, known_bot_logins=repo_known_bots) or _is_trusted_human_actor(
+                user,
+                human_norm_set=human_norm_set,
+                known_bot_logins=repo_known_bots,
+            ):
+                if _has_red_green_witness(comment.get("body")):
+                    has_witness = True
+                    break
+
+    # Review metadata (round friction, round-1 clean, reopen_thread_ids).
+    metas, latest_meta, max_round = _extract_bot_metas(
+        reviews, known_bot_logins=repo_known_bots
+    )
+    reviewed = latest_meta is not None
+    round1_clean = bool(reviewed and max_round == 1 and latest_meta.blocking_count == 0)
+    multi_round = bool(reviewed and max_round >= 2)
+    if multi_round:
+        mode_events.append((FAILURE_MODE_ROUND_FRICTION, "friction", dom_stack))
+
+    thread_stacks: dict[str, str] = {}
+    thread_mode_hits: set[tuple[str, str]] = set()
+
+    for node in threads:
+        if not isinstance(node, dict):
+            continue
+        tid = str(node.get("id") or "")
+        t_stack = classify_file_stack(node.get("path"))
+        if tid:
+            thread_stacks[tid] = t_stack
+        comments = ((node.get("comments") or {}).get("nodes")) or []
+        if not isinstance(comments, list) or not comments:
+            continue
+        first = comments[0]
+        if not isinstance(first, dict):
+            continue
+        first_author = first.get("author") or {}
+        first_user_dict = {
+            "login": first_author.get("login"),
+            "type": first_author.get("__typename") or first_author.get("type"),
+        }
+        if not _is_trusted_bot_actor(first_user_dict, known_bot_logins=repo_known_bots):
+            continue
+
+        for mode_id, kind in _extract_failure_mode_ids(first.get("body")):
+            thread_mode_hits.add((mode_id, t_stack))
+            mode_events.append((mode_id, kind, t_stack))
+            if kind == "stage1":
+                stage1_blocking_events += 1
+
+        for reply in comments[1:]:
+            if not isinstance(reply, dict):
+                continue
+            r_author = reply.get("author") or {}
+            r_user_dict = {
+                "login": r_author.get("login"),
+                "type": r_author.get("__typename") or r_author.get("type"),
+            }
+            if not _is_trusted_human_actor(
+                r_user_dict,
+                human_norm_set=human_norm_set,
+                known_bot_logins=repo_known_bots,
+            ):
+                continue
+            if _DISMISSAL_RE.search(str(reply.get("body") or "")):
+                mode_events.append((FAILURE_MODE_HUMAN_DISMISSAL, "dismissal", t_stack))
+                human_dismissal_events += 1
+                break
+
+    # Reopen thread events across all verified bot review rounds on this PR.
+    seen_reopen_tids: set[str] = set()
+    for meta in metas:
+        for tid in meta.reopen_thread_ids:
+            if tid and tid not in seen_reopen_tids:
+                seen_reopen_tids.add(tid)
+                t_stack = thread_stacks.get(tid, dom_stack)
+                mode_events.append((FAILURE_MODE_THREAD_REOPEN, "reopen", t_stack))
+                reopen_events += 1
+
+    # Summary-level criterion and STAGE1-* hits from verified bot reviews.
+    summary_mode_hits: set[tuple[str, str]] = set()
+    for rev in reviews:
+        if not isinstance(rev, dict):
+            continue
+        if not _is_trusted_bot_actor(rev.get("user"), known_bot_logins=repo_known_bots):
+            continue
+        body = str(rev.get("body") or "")
+        for line in body.splitlines():
+            extracted = _extract_failure_mode_ids(line)
+            if not extracted:
+                continue
+            line_stack = _extract_line_stack(line, dom_stack)
+            for mode_id, kind in extracted:
+                key = (mode_id, line_stack)
+                if key in thread_mode_hits or key in summary_mode_hits:
+                    continue
+                summary_mode_hits.add(key)
+                mode_events.append((mode_id, kind, line_stack))
+                if kind == "stage1":
+                    stage1_blocking_events += 1
+
+    return _PRSignals(
+        reviewed=reviewed,
+        max_round=max_round if reviewed else 0,
+        round1_clean=round1_clean,
+        multi_round=multi_round,
+        has_red_green_witness=has_witness,
+        reopen_events=reopen_events,
+        stage1_blocking_events=stage1_blocking_events,
+        human_dismissal_events=human_dismissal_events,
+        mode_events=tuple(mode_events),
+    )
+
+
 def collect_telemetry_ledger(
     *,
     repos: Iterable[str] | None = None,
@@ -791,159 +965,33 @@ def collect_telemetry_ledger(
         for pr in prs:
             pr_num = int(pr["number"])
             merged_prs += 1
-
-            try:
-                files = client.list_pull_files(pr_num) or []
-            except Exception:
-                files = []
-                error_count += 1
-            dom_stack = _dominant_stack(files if isinstance(files, list) else [])
-
-            try:
-                reviews = client.list_pull_reviews(pr_num) or []
-            except Exception:
-                reviews = []
-                error_count += 1
-
-            try:
-                threads = client.list_review_threads(pr_num) or []
-            except Exception:
-                threads = []
-                error_count += 1
-
-            try:
-                issue_comments = client.list_issue_comments(pr_num) or []
-            except Exception:
-                issue_comments = []
-                error_count += 1
-
-            reviews_list = reviews if isinstance(reviews, list) else []
-            threads_list = threads if isinstance(threads, list) else []
-            comments_list = issue_comments if isinstance(issue_comments, list) else []
-
-            # Red->Green witness check (merged non-fork PR body or trusted author comments).
-            has_witness = _has_red_green_witness(pr.get("body"))
-            if not has_witness:
-                for comment in comments_list:
-                    if not isinstance(comment, dict):
-                        continue
-                    user = comment.get("user")
-                    if _is_trusted_bot_actor(user, known_bot_logins=repo_known_bots) or _is_trusted_human_actor(
-                        user,
-                        human_norm_set=human_norm_set,
-                        known_bot_logins=repo_known_bots,
-                    ):
-                        if _has_red_green_witness(comment.get("body")):
-                            has_witness = True
-                            break
-            if has_witness:
-                red_green_witness_prs += 1
-
-            # Review metadata (round friction, round-1 clean, reopen_thread_ids).
-            metas, latest_meta, max_round = _extract_bot_metas(
-                reviews_list, known_bot_logins=repo_known_bots
+            files, reviews, threads, issue_comments, fetch_errors = _fetch_pr_artifacts(
+                client, pr_num
             )
-            if latest_meta is not None:
+            error_count += fetch_errors
+            signals = _extract_pr_signals(
+                pr_body=pr.get("body"),
+                files=files,
+                reviews=reviews,
+                threads=threads,
+                issue_comments=issue_comments,
+                human_norm_set=human_norm_set,
+                repo_known_bots=repo_known_bots,
+            )
+            if signals.has_red_green_witness:
+                red_green_witness_prs += 1
+            if signals.reviewed:
                 reviewed_prs += 1
-                total_rounds += max_round
-                if max_round == 1 and latest_meta.blocking_count == 0:
-                    round1_clean_prs += 1
-                if max_round >= 2:
-                    multi_round_prs += 1
-                    _record_mode(FAILURE_MODE_ROUND_FRICTION, "friction", dom_stack, r_hash, pr_num)
-
-            thread_stacks: dict[str, str] = {}
-            thread_mode_hits: set[tuple[str, str]] = set()
-
-            for node in threads_list:
-                if not isinstance(node, dict):
-                    continue
-                tid = str(node.get("id") or "")
-                t_stack = classify_file_stack(node.get("path"))
-                if tid:
-                    thread_stacks[tid] = t_stack
-                comments = ((node.get("comments") or {}).get("nodes")) or []
-                if not isinstance(comments, list) or not comments:
-                    continue
-                first = comments[0]
-                if not isinstance(first, dict):
-                    continue
-                first_author = first.get("author") or {}
-                first_user_dict = {
-                    "login": first_author.get("login"),
-                    "type": first_author.get("__typename") or first_author.get("type"),
-                }
-                if not _is_trusted_bot_actor(first_user_dict, known_bot_logins=repo_known_bots):
-                    continue
-
-                for mode_id, kind in _extract_failure_mode_ids(first.get("body")):
-                    thread_mode_hits.add((mode_id, t_stack))
-                    _record_mode(mode_id, kind, t_stack, r_hash, pr_num)
-                    if kind == "stage1":
-                        stage1_blocking_events += 1
-
-                for reply in comments[1:]:
-                    if not isinstance(reply, dict):
-                        continue
-                    r_author = reply.get("author") or {}
-                    r_user_dict = {
-                        "login": r_author.get("login"),
-                        "type": r_author.get("__typename") or r_author.get("type"),
-                    }
-                    if not _is_trusted_human_actor(
-                        r_user_dict,
-                        human_norm_set=human_norm_set,
-                        known_bot_logins=repo_known_bots,
-                    ):
-                        continue
-                    if _DISMISSAL_RE.search(str(reply.get("body") or "")):
-                        _record_mode(
-                            FAILURE_MODE_HUMAN_DISMISSAL,
-                            "dismissal",
-                            t_stack,
-                            r_hash,
-                            pr_num,
-                        )
-                        human_dismissal_events += 1
-                        break
-
-            # Reopen thread events across all verified bot review rounds on this PR.
-            seen_reopen_tids: set[str] = set()
-            for meta in metas:
-                for tid in meta.reopen_thread_ids:
-                    if tid and tid not in seen_reopen_tids:
-                        seen_reopen_tids.add(tid)
-                        t_stack = thread_stacks.get(tid, dom_stack)
-                        _record_mode(
-                            FAILURE_MODE_THREAD_REOPEN,
-                            "reopen",
-                            t_stack,
-                            r_hash,
-                            pr_num,
-                        )
-                        reopen_events += 1
-
-            # Summary-level criterion and STAGE1-* hits from verified bot reviews.
-            summary_mode_hits: set[tuple[str, str]] = set()
-            for rev in reviews_list:
-                if not isinstance(rev, dict):
-                    continue
-                if not _is_trusted_bot_actor(rev.get("user"), known_bot_logins=repo_known_bots):
-                    continue
-                body = str(rev.get("body") or "")
-                for line in body.splitlines():
-                    extracted = _extract_failure_mode_ids(line)
-                    if not extracted:
-                        continue
-                    line_stack = _extract_line_stack(line, dom_stack)
-                    for mode_id, kind in extracted:
-                        key = (mode_id, line_stack)
-                        if key in thread_mode_hits or key in summary_mode_hits:
-                            continue
-                        summary_mode_hits.add(key)
-                        _record_mode(mode_id, kind, line_stack, r_hash, pr_num)
-                        if kind == "stage1":
-                            stage1_blocking_events += 1
+                total_rounds += signals.max_round
+            if signals.round1_clean:
+                round1_clean_prs += 1
+            if signals.multi_round:
+                multi_round_prs += 1
+            reopen_events += signals.reopen_events
+            stage1_blocking_events += signals.stage1_blocking_events
+            human_dismissal_events += signals.human_dismissal_events
+            for mode_id, kind, stack in signals.mode_events:
+                _record_mode(mode_id, kind, stack, r_hash, pr_num)
 
     mean_rounds = round(total_rounds / reviewed_prs, 2) if reviewed_prs > 0 else 0.0
     failure_modes = [

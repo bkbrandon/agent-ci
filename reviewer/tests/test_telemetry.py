@@ -862,3 +862,70 @@ def test_property_sanitize_snippet_bounds_and_redaction(
     assert email not in out
     assert path not in out
     assert "</" not in out
+
+
+def test_extract_pr_signals_isolated() -> None:
+    from reviewer.telemetry import (
+        FAILURE_MODE_HUMAN_DISMISSAL,
+        FAILURE_MODE_ROUND_FRICTION,
+        FAILURE_MODE_THREAD_REOPEN,
+        _extract_pr_signals,
+    )
+
+    meta_r2 = (
+        '<!-- code-review-agent:meta {"head_sha":"abc","blocking_count":0,'
+        '"risk_score":20,"risk_level":"low","requires_human_review":false,'
+        '"round":2,"reopen_thread_ids":["PRRT_1","PRRT_1"]} -->'
+    )
+    signals = _extract_pr_signals(
+        pr_body="Red -> Green witness: failed before fix, passes after.",
+        files=[{"filename": "reviewer/telemetry.py"}],
+        reviews=[
+            {
+                "id": 2,
+                "user": {"login": "reviewer-bot[bot]", "type": "Bot"},
+                "submitted_at": "2026-12-20T12:00:00Z",
+                "body": f"- **[PY-ERR-01]** `reviewer/telemetry.py` duplicate\n- **[STAGE1-GITLEAKS]** `reviewer/telemetry.py` hit\n{meta_r2}",
+            }
+        ],
+        threads=[
+            {
+                "id": "PRRT_1",
+                "path": "reviewer/telemetry.py",
+                "comments": {
+                    "nodes": [
+                        {
+                            "author": {"login": "reviewer-bot[bot]", "__typename": "Bot"},
+                            "body": "**[PY-ERR-01]** Missing timeout",
+                        },
+                        {
+                            "author": {"login": "maintainer", "__typename": "User"},
+                            "body": "False positive, dismissing.",
+                        },
+                    ]
+                },
+            }
+        ],
+        issue_comments=[],
+        human_norm_set=frozenset({"maintainer"}),
+        repo_known_bots=["reviewer-bot[bot]"],
+    )
+    assert signals.reviewed is True
+    assert signals.max_round == 2
+    assert signals.round1_clean is False
+    assert signals.multi_round is True
+    assert signals.has_red_green_witness is True
+    assert signals.reopen_events == 1
+    assert signals.stage1_blocking_events == 1
+    assert signals.human_dismissal_events == 1
+    # PY-ERR-01 appears once (thread hit deduplicates summary hit); STAGE1-GITLEAKS, friction, dismissal, reopen each once.
+    assert sorted(signals.mode_events) == sorted(
+        [
+            (FAILURE_MODE_ROUND_FRICTION, "friction", "python"),
+            ("PY-ERR-01", "criterion", "python"),
+            (FAILURE_MODE_HUMAN_DISMISSAL, "dismissal", "python"),
+            (FAILURE_MODE_THREAD_REOPEN, "reopen", "python"),
+            ("STAGE1-GITLEAKS", "stage1", "python"),
+        ]
+    )
+
