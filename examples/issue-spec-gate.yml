@@ -1,0 +1,21 @@
+# Example thin caller workflow enforcing Issue Spec Gate on agent:ready issues.
+# Copy to .github/workflows/issue-spec-gate.yml and pin `@main` to a vetted 40-char commit SHA.
+name: Issue Spec Gate
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions: {}
+
+concurrency:
+  group: issue-spec-gate-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  spec-gate:
+    if: github.event.issue.state == 'open'
+    permissions:
+      contents: read
+      issues: write
+    uses: bkbrandon/agent-ci/.github/workflows/reusable-issue-spec-gate.yml@main

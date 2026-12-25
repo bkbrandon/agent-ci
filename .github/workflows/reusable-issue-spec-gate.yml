@@ -1,0 +1,98 @@
+name: Reusable Issue Spec Gate
+
+on:
+  workflow_call:
+    inputs:
+      engine_repo:
+        description: 'Shared platform repository hosting reviewer/'
+        type: string
+        required: false
+        default: 'bkbrandon/agent-ci'
+      engine_ref:
+        description: 'Git ref of engine_repo to execute'
+        type: string
+        required: false
+        default: 'main'
+      config_path:
+        description: 'Path inside caller repo to review-agent.yml (must live under .github/ or repo root)'
+        type: string
+        required: false
+        default: '.github/review-agent.yml'
+      exit_zero_on_fail:
+        description: 'Exit 0 instead of failing the check after removing ready_label and commenting'
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+jobs:
+  spec-gate:
+    name: Issue Spec Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout trusted default branch config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: caller
+          fetch-depth: 1
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Checkout shared review engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: engine/reviewer/requirements.txt
+
+      - name: Install lightweight validator dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check "pydantic>=2.7,<3.0" "PyYAML>=6.0" "jsonschema>=4.20"
+
+      - name: Validate issue specification
+        env:
+          PYTHONPATH: ${{ github.workspace }}/engine
+          GITHUB_TOKEN: ${{ github.token }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+          EXIT_ZERO_ON_FAIL: ${{ inputs.exit_zero_on_fail }}
+        run: |
+          set -euo pipefail
+          case "${CONFIG_PATH}" in
+            /*|../*|*/../*|*/..|..)
+              echo "::error::config_path must be a relative path without parent traversal"
+              exit 1
+              ;;
+          esac
+          args=(
+            -m reviewer.cli validate-issue-spec
+            --repo-root "${GITHUB_WORKSPACE}/caller"
+            --repo "${GITHUB_REPOSITORY}"
+          )
+          if [[ -n "${CONFIG_PATH}" ]]; then
+            if [[ -f "${GITHUB_WORKSPACE}/caller/${CONFIG_PATH}" ]]; then
+              args+=(--config "${GITHUB_WORKSPACE}/caller/${CONFIG_PATH}")
+            elif [[ "${CONFIG_PATH}" != ".github/review-agent.yml" ]]; then
+              echo "::error::Requested config_path '${CONFIG_PATH}' not found after sparse checkout (must exist under .github/ or repo root)"
+              exit 1
+            fi
+          fi
+          if [[ "${EXIT_ZERO_ON_FAIL}" == "true" ]]; then
+            args+=(--exit-zero-on-fail)
+          fi
+          python "${args[@]}"
