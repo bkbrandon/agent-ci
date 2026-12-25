@@ -27,10 +27,12 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          cache-dependency-path: reviewer/requirements.txt
+          cache-dependency-path: |
+            reviewer/requirements.txt
+            reviewer/requirements-dev.txt
 
       - name: Install reviewer dependencies
-        run: pip install --disable-pip-version-check -r reviewer/requirements.txt
+        run: pip install --disable-pip-version-check -r reviewer/requirements-dev.txt
 
       - name: Validate criteria packs & configs
         run: |
@@ -38,8 +40,11 @@ jobs:
           python -m reviewer.cli validate-config --config .github/review-agent.yml
           python -m reviewer.cli validate-config --config examples/review-agent.yml
 
-      - name: Run reviewer unit tests
+      - name: Run reviewer unit & property tests
         run: pytest reviewer/tests -v
+
+      - name: Run CrossHair symbolic contracts
+        run: crosshair check --per_condition_timeout=10 reviewer/tests/crosshair_contracts.py
 
   zero-pii-test:
     name: Zero-PII Scanner Go Tests
@@ -65,6 +70,12 @@ jobs:
 
       - name: Build zero-pii binary
         run: go build ./...
+
+      - name: Run bounded Go fuzz tests
+        run: |
+          for target in FuzzScanContent FuzzLoadConfigJSON FuzzParseBlockedDigestsEnv FuzzHashTokenRoundTrip FuzzToSARIF; do
+            go test -run='^$' -fuzz="^${target}$" -fuzztime=10s ./scanner
+          done
 
   scripts-lint:
     name: Scripts Syntax & Hygiene
