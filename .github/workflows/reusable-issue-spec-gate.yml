@@ -14,7 +14,7 @@ on:
         required: false
         default: 'main'
       config_path:
-        description: 'Path inside caller repo to review-agent.yml'
+        description: 'Path inside caller repo to review-agent.yml (must live under .github/ or repo root)'
         type: string
         required: false
         default: '.github/review-agent.yml'
@@ -84,8 +84,13 @@ jobs:
             --repo-root "${GITHUB_WORKSPACE}/caller"
             --repo "${GITHUB_REPOSITORY}"
           )
-          if [[ -n "${CONFIG_PATH}" && -f "${GITHUB_WORKSPACE}/caller/${CONFIG_PATH}" ]]; then
-            args+=(--config "${GITHUB_WORKSPACE}/caller/${CONFIG_PATH}")
+          if [[ -n "${CONFIG_PATH}" ]]; then
+            if [[ -f "${GITHUB_WORKSPACE}/caller/${CONFIG_PATH}" ]]; then
+              args+=(--config "${GITHUB_WORKSPACE}/caller/${CONFIG_PATH}")
+            elif [[ "${CONFIG_PATH}" != ".github/review-agent.yml" ]]; then
+              echo "::error::Requested config_path '${CONFIG_PATH}' not found after sparse checkout (must exist under .github/ or repo root)"
+              exit 1
+            fi
           fi
           if [[ "${EXIT_ZERO_ON_FAIL}" == "true" ]]; then
             args+=(--exit-zero-on-fail)
