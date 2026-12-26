@@ -72,7 +72,7 @@ on:
         description: 'Phase-1 context scout model'
         type: string
         required: false
-        default: 'gemini-4-hydrogen'
+        default: 'gemini-helium'
       risk_threshold:
         description: 'Optional numeric risk threshold override (empty reads config)'
         type: string
