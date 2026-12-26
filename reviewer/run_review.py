@@ -86,7 +86,7 @@ from reviewer.risk import (
 
 DEFAULT_SKILLS_DIR = DEFAULT_PACKS_DIR
 DEFAULT_REVIEW_MODEL = "gemini-4-neon"
-DEFAULT_SCOUT_MODEL = "gemini-4-hydrogen"
+DEFAULT_SCOUT_MODEL = "gemini-helium"
 FALLBACK_REVIEW_MODEL = "gemini-4-hydrogen"
 MAX_TOOL_OUTPUT_CHARS = 40000
 INLINE_DIFF_MAX_CHARS = 30000

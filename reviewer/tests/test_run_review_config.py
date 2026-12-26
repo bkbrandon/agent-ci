@@ -565,12 +565,26 @@ def _make_blocking_finding() -> ReviewFinding:
 
 
 def test_resolve_scout_model_env() -> None:
-    assert resolve_scout_model_env({}) == DEFAULT_SCOUT_MODEL
-    assert resolve_scout_model_env({"ANTIGRAVITY_SCOUT_MODEL": "   "}) == DEFAULT_SCOUT_MODEL
+    assert DEFAULT_SCOUT_MODEL == "gemini-helium"
+    assert FALLBACK_REVIEW_MODEL == "gemini-4-hydrogen"
+    assert resolve_scout_model_env({}) == "gemini-helium"
+    assert resolve_scout_model_env({"ANTIGRAVITY_SCOUT_MODEL": "   "}) == "gemini-helium"
     assert (
         resolve_scout_model_env({"ANTIGRAVITY_SCOUT_MODEL": " gemini-4-neon "})
         == "gemini-4-neon"
     )
+    helium_usage = summarize_token_usage(
+        {
+            "prompt_token_count": 10_000,
+            "cached_content_token_count": 4_000,
+            "candidates_token_count": 1_000,
+            "thoughts_token_count": 0,
+            "total_token_count": 11_000,
+        },
+        model_name=DEFAULT_SCOUT_MODEL,
+    )
+    assert helium_usage["model"] == "gemini-helium"
+    assert helium_usage["estimated_cost_usd"] == 0.0168
 
 
 def test_build_review_prompt_inline_diff_budget() -> None:

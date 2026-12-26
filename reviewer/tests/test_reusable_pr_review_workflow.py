@@ -320,3 +320,15 @@ exit 1
     )
     assert res_empty.returncode != 0
     assert "RUNNER_TEMP must be set" in res_empty.stderr
+
+
+def test_reusable_pr_review_default_models_match_engine() -> None:
+    from reviewer.run_review import DEFAULT_REVIEW_MODEL, DEFAULT_SCOUT_MODEL
+
+    wf = _load_workflow()
+    on_block = wf.get("on") if "on" in wf else wf.get(True)
+    assert isinstance(on_block, dict)
+    inputs = on_block["workflow_call"]["inputs"]
+    assert inputs["scout_model"]["default"] == DEFAULT_SCOUT_MODEL == "gemini-helium"
+    assert inputs["review_model"]["default"] == DEFAULT_REVIEW_MODEL == "gemini-4-neon"
+
