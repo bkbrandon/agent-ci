@@ -36,6 +36,7 @@ from reviewer.prompts import flatten_system_instructions
 from reviewer.run_review import (
     DEFAULT_SCOUT_MODEL,
     DEFAULT_SKILLS_DIR,
+    ELEVATED_BLAST_RADIUS_FLOOR,
     FALLBACK_REVIEW_MODEL,
     FINALIZE_SCOUT_PROMPT,
     FINALIZE_VERDICT_PROMPT,
@@ -536,15 +537,18 @@ def _make_verdict(
     requires_human_review: bool = False,
     findings: list[ReviewFinding] | None = None,
     summary_bluf: str = "Clean change.",
+    score: int | None = None,
+    adequate: bool = True,
 ) -> PRReviewVerdict:
+    eff_score = (75 if requires_human_review else 20) if score is None else score
     return PRReviewVerdict(
         verdict=verdict,
         summary_bluf=summary_bluf,
         criteria_checked=["CORE-CORRECT-01"],
-        test_assessment=TestAssessment(adequate=True, summary="Tests pass."),
+        test_assessment=TestAssessment(adequate=adequate, summary="Tests pass."),
         risk_assessment=RiskAssessment(
-            score=75 if requires_human_review else 20,
-            level="high" if requires_human_review else "low",
+            score=eff_score,
+            level="high" if eff_score >= 75 else ("medium" if eff_score >= 50 else "low"),
             requires_human_review=requires_human_review,
             rationale="Synthetic verdict.",
         ),
@@ -638,20 +642,95 @@ def test_is_docs_or_tests_only_and_should_run_deep_judge() -> None:
 
     clean_scout = ScoutReport(draft_verdict=_make_verdict(), needs_deep_judge=False)
     assert should_run_deep_judge(
-        scout_model="gemini-4-hydrogen",
+        scout_model="gemini-helium",
         judge_model="gemini-4-neon",
         changed_paths=["README.md", "reviewer/tests/test_x.py"],
         det_risk=_make_det_risk(touches_codeowners=False, non_test_files=1, test_files=1),
         scout_report=clean_scout,
     ) == (False, "clean_docs_or_tests_only")
 
+    # Clean localized and moderate single-stack production PRs skip Phase-2 Judge.
     assert should_run_deep_judge(
-        scout_model="gemini-4-hydrogen",
+        scout_model="gemini-helium",
         judge_model="gemini-4-neon",
         changed_paths=["api/internal/store/store.go"],
-        det_risk=_make_det_risk(),
+        det_risk=_make_det_risk(floor_score=0),
         scout_report=clean_scout,
-    ) == (True, "production_code_verification")
+    ) == (False, "clean_low_risk_scout")
+    moderate_clean_scout = ScoutReport(
+        draft_verdict=_make_verdict(score=32), needs_deep_judge=False
+    )
+    assert should_run_deep_judge(
+        scout_model="gemini-helium",
+        judge_model="gemini-4-neon",
+        changed_paths=["web/src/components/Card.tsx"],
+        det_risk=_make_det_risk(floor_score=30),
+        scout_report=moderate_clean_scout,
+    ) == (False, "clean_low_risk_scout")
+
+    # Shared-contract (35) / cross-stack (45) deterministic floors or borderline Scout scores escalate.
+    assert should_run_deep_judge(
+        scout_model="gemini-helium",
+        judge_model="gemini-4-neon",
+        changed_paths=["api/internal/models/models.go"],
+        det_risk=_make_det_risk(floor_score=ELEVATED_BLAST_RADIUS_FLOOR),
+        scout_report=clean_scout,
+    ) == (True, "elevated_blast_radius")
+    borderline_scout = ScoutReport(
+        draft_verdict=_make_verdict(score=ELEVATED_BLAST_RADIUS_FLOOR),
+        needs_deep_judge=False,
+    )
+    assert should_run_deep_judge(
+        scout_model="gemini-helium",
+        judge_model="gemini-4-neon",
+        changed_paths=["api/internal/store/store.go"],
+        det_risk=_make_det_risk(floor_score=0),
+        scout_report=borderline_scout,
+    ) == (True, "elevated_blast_radius")
+
+    # Safety-critical escalations remain mandatory.
+    assert should_run_deep_judge(
+        scout_model="gemini-helium",
+        judge_model="gemini-4-neon",
+        changed_paths=["AGENTS.md"],
+        det_risk=_make_det_risk(touches_codeowners=True, floor_score=75),
+        scout_report=clean_scout,
+    ) == (True, "touches_codeowners")
+    assert should_run_deep_judge(
+        scout_model="gemini-helium",
+        judge_model="gemini-4-neon",
+        changed_paths=["api/internal/store/store.go"],
+        det_risk=_make_det_risk(floor_score=0),
+        scout_report=ScoutReport(draft_verdict=_make_verdict(), needs_deep_judge=True),
+    ) == (True, "scout_flagged_needs_deep_judge")
+    assert should_run_deep_judge(
+        scout_model="gemini-helium",
+        judge_model="gemini-4-neon",
+        changed_paths=["api/internal/store/store.go"],
+        det_risk=_make_det_risk(floor_score=0),
+        scout_report=clean_scout,
+        has_prior_threads=True,
+    ) == (True, "prior_threads_verification")
+    for risky_report in (
+        ScoutReport(draft_verdict=_make_verdict(findings=[_make_blocking_finding()]), needs_deep_judge=False),
+        ScoutReport(draft_verdict=_make_verdict(verdict="REQUEST_CHANGES"), needs_deep_judge=False),
+        ScoutReport(draft_verdict=_make_verdict(adequate=False), needs_deep_judge=False),
+        ScoutReport(draft_verdict=_make_verdict(requires_human_review=True), needs_deep_judge=False),
+    ):
+        assert should_run_deep_judge(
+            scout_model="gemini-helium",
+            judge_model="gemini-4-neon",
+            changed_paths=["api/internal/store/store.go"],
+            det_risk=_make_det_risk(floor_score=0),
+            scout_report=risky_report,
+        ) == (True, "scout_found_risk_or_blocking_findings")
+    assert should_run_deep_judge(
+        scout_model="gemini-4-neon",
+        judge_model="gemini-4-neon",
+        changed_paths=["api/internal/store/store.go"],
+        det_risk=_make_det_risk(touches_codeowners=True, floor_score=75),
+        scout_report=clean_scout,
+    ) == (False, "scout_and_judge_models_match")
 
 
 def test_build_judge_prompt_wraps_scout_report_as_untrusted() -> None:
@@ -750,20 +829,32 @@ def test_orchestrate_scout_and_judge_modes_and_fallbacks(tmp_path: Path) -> None
     )
     assert len(c1) == 1
     assert o1["mode"] == "scout_only"
+    assert o1["judge_reason"] == "clean_docs_or_tests_only"
     assert v1.summary_bluf == "Scout draft"
 
-    v2, o2, c2 = _run_case(
+    v1b, o1b, c1b = _run_case(
         changed_paths=["api/internal/store/store.go"],
-        det_risk=_make_det_risk(touches_codeowners=False),
+        det_risk=_make_det_risk(touches_codeowners=False, floor_score=0),
+        judge_side_effect=judge_final,
+    )
+    assert len(c1b) == 1
+    assert o1b["mode"] == "scout_only"
+    assert o1b["judge_reason"] == "clean_low_risk_scout"
+    assert v1b.summary_bluf == "Scout draft"
+
+    v2, o2, c2 = _run_case(
+        changed_paths=["api/internal/models/models.go"],
+        det_risk=_make_det_risk(touches_codeowners=False, floor_score=ELEVATED_BLAST_RADIUS_FLOOR),
         judge_side_effect=judge_final,
     )
     assert len(c2) == 2
     assert o2["mode"] == "scout_plus_judge"
+    assert o2["judge_reason"] == "elevated_blast_radius"
     assert v2.verdict == "REQUEST_CHANGES"
 
     v4, o4, c4 = _run_case(
-        changed_paths=["api/internal/store/store.go"],
-        det_risk=_make_det_risk(),
+        changed_paths=["api/internal/models/models.go"],
+        det_risk=_make_det_risk(floor_score=ELEVATED_BLAST_RADIUS_FLOOR),
         judge_side_effect=RuntimeError("404 Publisher Model gemini-4-neon not found"),
     )
     assert o4["mode"] == "scout_fallback"
@@ -1265,7 +1356,7 @@ def test_orchestrate_scout_and_judge_reports_prefix_cache_and_token_usage(
         orchestrate_scout_and_judge(
             prompt="REVIEW BASE",
             changed_paths=["api/internal/store/store.go"],
-            det_risk=_make_det_risk(),
+            det_risk=_make_det_risk(floor_score=ELEVATED_BLAST_RADIUS_FLOOR),
             pr_workspace=tmp_path,
             skills_dir=DEFAULT_SKILLS_DIR,
             tools=tools,
