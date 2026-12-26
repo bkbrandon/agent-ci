@@ -88,12 +88,16 @@ def check_score_to_level_monotonic(
 
 
 def check_reconcile_verdict_fail_closed(
-    has_blocking_finding: bool,
+    has_any_finding: bool,
+    is_nit: bool,
     llm_requests_changes: bool,
-) -> tuple[str, int]:
+) -> tuple[str, int, int]:
     """
-    post: (__return__[0] == "REQUEST_CHANGES") == (__return__[1] > 0) and ((not has_blocking_finding) or (__return__[0] == "REQUEST_CHANGES" and __return__[1] >= 1)) and (has_blocking_finding or (__return__[0] == "APPROVE" and __return__[1] == 0))
+    post: (__return__[0] == "REQUEST_CHANGES") == (__return__[1] > 0) and __return__[2] == 0 and ((not has_any_finding) or (__return__[0] == "REQUEST_CHANGES" and __return__[1] >= 1)) and (has_any_finding or (__return__[0] == "APPROVE" and __return__[1] == 0))
     """
+    finding_list = []
+    if has_any_finding:
+        finding_list = [_NIT_FINDING if is_nit else _BLOCKING_FINDING]
     verdict = PRReviewVerdict.model_construct(
         verdict="REQUEST_CHANGES" if llm_requests_changes else "APPROVE",
         summary_bluf="Synthetic summary for symbolic verification.",
@@ -106,7 +110,7 @@ def check_reconcile_verdict_fail_closed(
             rationale="Synthetic rationale.",
             factors=[],
         ),
-        findings=[_BLOCKING_FINDING] if has_blocking_finding else [_NIT_FINDING],
+        findings=finding_list,
     )
     det = DeterministicRisk(
         floor_score=0,
@@ -116,7 +120,8 @@ def check_reconcile_verdict_fail_closed(
         stats=_EMPTY_STATS,
     )
     dec = reconcile_verdict_and_risk(verdict, det, diff_map=_EMPTY_DIFF, threshold=50)
-    return dec.verdict, dec.blocking_count
+    return dec.verdict, dec.blocking_count, dec.non_blocking_count
+
 
 
 def check_reconcile_risk_floor_and_escalation(

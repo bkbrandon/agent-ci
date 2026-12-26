@@ -660,6 +660,24 @@ def format_inline_comment_body(finding: ReviewFinding) -> str:
     return "\n".join(lines)
 
 
+def format_standalone_finding_comment_body(finding: ReviewFinding) -> str:
+    """Format a standalone PR comment for an actionable finding outside diff hunks."""
+    clean_path = finding.path.lstrip("./")
+    loc = (
+        f"`{clean_path}:{finding.start_line}-{finding.line}`"
+        if finding.start_line is not None and finding.start_line < finding.line
+        else f"`{clean_path}:{finding.line}`"
+    )
+    lines = [
+        f"**[{finding.criterion_id}]** `{finding.severity}` · *{finding.category}* · {loc} — **{finding.title}**",
+        "",
+        finding.body.strip(),
+    ]
+    if finding.suggested_code:
+        lines.extend(["", "```", finding.suggested_code.rstrip("\n"), "```"])
+    return "\n".join(lines)
+
+
 def format_review_summary_body(
     verdict: PRReviewVerdict,
     decision: ReconciledDecision,
@@ -670,7 +688,7 @@ def format_review_summary_body(
     *,
     human_logins: Iterable[str] = (),
 ) -> str:
-    """Render concise BLUF review summary + risk breakdown + non-blocking findings."""
+    """Render concise BLUF review summary and metadata without embedded findings."""
     mentions = _format_human_mentions(resolve_human_logins(human_login, human_logins))
     if decision.verdict == "REQUEST_CHANGES":
         badge = "🔴 **Changes Requested**"
@@ -694,6 +712,10 @@ def format_review_summary_body(
             "  - Missing test cases: "
             + "; ".join(verdict.test_assessment.missing_cases[:5])
         )
+    if decision.blocking_count > 0:
+        lines.append(
+            f"- **Actionable Findings:** `{decision.blocking_count}` (posted as separate review/PR comments)"
+        )
     if decision.risk_reasons:
         lines.append("- **Risk Factors:** " + " · ".join(decision.risk_reasons[:5]))
     if verdict.criteria_checked:
@@ -701,20 +723,6 @@ def format_review_summary_body(
             "- **Criteria Checked:** "
             + ", ".join(f"`{c}`" for c in verdict.criteria_checked[:16])
         )
-
-    if decision.summary_findings:
-        lines.extend(["", "#### Blocking Findings Outside Diff Hunks"])
-        for f in decision.summary_findings:
-            lines.append(
-                f"- **[{f.criterion_id}]** `{f.path}:{f.line}` — **{f.title}**: {f.body.strip()}"
-            )
-
-    if decision.non_blocking_findings:
-        lines.extend(["", "#### Non-Blocking Suggestions & Nits (Informational)"])
-        for f in decision.non_blocking_findings:
-            lines.append(
-                f"- `[{f.severity}]` **[{f.criterion_id}]** `{f.path}:{f.line}` — **{f.title}**: {f.body.strip()}"
-            )
 
     lines.extend(["", format_meta_trailer(meta)])
     return "\n".join(lines)
@@ -759,29 +767,19 @@ def build_check_run_payload(
         )
 
     annotations: list[dict[str, Any]] = []
-    for f in [*decision.inline_findings, *decision.summary_findings]:
-        level = "failure"
+    for f in [
+        *decision.inline_findings,
+        *decision.summary_findings,
+        *decision.non_blocking_findings,
+    ]:
         start = f.start_line if f.start_line and f.start_line <= f.line else f.line
         annotations.append(
             {
                 "path": f.path.lstrip("./"),
                 "start_line": max(1, start),
                 "end_line": max(1, f.line),
-                "annotation_level": level,
+                "annotation_level": "failure",
                 "title": f"[{f.criterion_id}] {f.title}",
-                "message": f.body.strip()[:2000],
-            }
-        )
-    for f in decision.non_blocking_findings:
-        level = "warning" if f.severity == "suggestion" else "notice"
-        start = f.start_line if f.start_line and f.start_line <= f.line else f.line
-        annotations.append(
-            {
-                "path": f.path.lstrip("./"),
-                "start_line": max(1, start),
-                "end_line": max(1, f.line),
-                "annotation_level": level,
-                "title": f"[{f.severity}] [{f.criterion_id}] {f.title}",
                 "message": f.body.strip()[:2000],
             }
         )
@@ -791,7 +789,7 @@ def build_check_run_payload(
         "",
         f"- **Risk Score:** `{decision.final_risk_score}/100` (`{decision.final_risk_level}`)",
         f"- **Human Review Required:** `{decision.requires_human_review}`",
-        f"- **Blocking Findings:** `{decision.blocking_count}` | **Non-Blocking:** `{decision.non_blocking_count}`",
+        f"- **Actionable Findings:** `{decision.blocking_count}`",
     ]
     if decision.risk_reasons:
         summary_lines.append("- **Risk Factors:** " + "; ".join(decision.risk_reasons[:5]))
@@ -1041,6 +1039,12 @@ class GitHubAppClient:
                 break
             page += 1
         return out
+
+    def create_issue_comment(self, issue_number: int, body: str) -> dict[str, Any]:
+        return self.post(
+            f"/repos/{self.repo}/issues/{issue_number}/comments",
+            {"body": body},
+        )
 
     def list_check_runs_for_ref(
         self, ref: str, *, check_name: str | None = None
@@ -1493,6 +1497,15 @@ def publish_review_decision(
         inline_findings=new_inline_findings if decision.blocking_count > 0 else [],
     )
 
+    standalone_comment_ids: list[Any] = []
+    if decision.blocking_count > 0:
+        for finding in remaining_summary_findings:
+            comment_resp = client.create_issue_comment(
+                pr_number,
+                format_standalone_finding_comment_body(finding),
+            )
+            standalone_comment_ids.append(comment_resp.get("id"))
+
     if awaiting_human:
         client.request_human_reviewer(
             pr_number, pr_author_login=pr_author, human_logins=humans
@@ -1516,6 +1529,7 @@ def publish_review_decision(
         "label": target_label,
         "resolved_threads": resolved_thread_ids,
         "reopened_threads": reopen_thread_ids,
+        "standalone_comment_ids": standalone_comment_ids,
         "review_id": review_resp.get("id"),
         "check_run_id": check_resp.get("id"),
     }

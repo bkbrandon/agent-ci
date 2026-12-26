@@ -59,8 +59,20 @@ def test_parse_unified_diff_and_stats() -> None:
     assert stats.test_loc_changed == 4
 
 
-def test_partition_findings_prevents_422_and_separates_nits() -> None:
-    diff_map = parse_unified_diff(SAMPLE_DIFF)
+def test_partition_findings_prevents_422_and_routes_all_severities() -> None:
+    diff_with_deleted_and_binary = (
+        SAMPLE_DIFF
+        + "diff --git a/old.py b/old.py\n"
+        + "deleted file mode 100644\n"
+        + "--- a/old.py\n"
+        + "+++ /dev/null\n"
+        + "@@ -1,2 +0,0 @@\n"
+        + "-x = 1\n"
+        + "-y = 2\n"
+        + "diff --git a/logo.png b/logo.png\n"
+        + "Binary files a/logo.png and b/logo.png differ\n"
+    )
+    diff_map = parse_unified_diff(diff_with_deleted_and_binary)
     findings = [
         ReviewFinding(
             criterion_id="GO-CTX-01",
@@ -91,6 +103,33 @@ def test_partition_findings_prevents_422_and_separates_nits() -> None:
             title="Out-of-hunk caller issue",
             body="Caller at line 999 assumes old return signature.",
         ),
+        ReviewFinding(
+            criterion_id="CORE-READ-01",
+            severity="suggestion",
+            category="readability",
+            path="api/internal/httpapi/handlers.go",
+            line=888,
+            title="Out-of-hunk suggestion",
+            body="Extract shared helper outside current hunk.",
+        ),
+        ReviewFinding(
+            criterion_id="CORE-CORRECT-01",
+            severity="nit",
+            category="readability",
+            path="old.py",
+            line=1,
+            title="Deleted file finding",
+            body="Update callers referencing deleted file.",
+        ),
+        ReviewFinding(
+            criterion_id="CORE-CORRECT-01",
+            severity="suggestion",
+            category="readability",
+            path="logo.png",
+            line=1,
+            title="Binary file finding",
+            body="Optimize binary asset size.",
+        ),
         *[
             ReviewFinding(
                 criterion_id="CORE-READ-01",
@@ -106,12 +145,21 @@ def test_partition_findings_prevents_422_and_separates_nits() -> None:
     ]
 
     part = partition_findings_for_github(findings, diff_map, max_non_blocking=5)
-    assert len(part.inline_blocking) == 2
+    assert len(part.inline_blocking) == 9
     assert part.inline_blocking[0].start_line == 11
     assert part.inline_blocking[1].start_line is None
-    assert len(part.summary_blocking) == 1
-    assert part.summary_blocking[0].line == 999
-    assert len(part.non_blocking) == 5
+    assert [f.title for f in part.inline_blocking[2:]] == [
+        f"Minor naming tweak {i}" for i in range(7)
+    ]
+    assert len(part.summary_blocking) == 4
+    assert [f.title for f in part.summary_blocking] == [
+        "Out-of-hunk caller issue",
+        "Out-of-hunk suggestion",
+        "Deleted file finding",
+        "Binary file finding",
+    ]
+    assert part.non_blocking == []
+
 
 
 def test_compute_diff_stats_excludes_lockfiles_and_supports_custom_patterns() -> None:

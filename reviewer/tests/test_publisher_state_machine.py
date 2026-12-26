@@ -23,7 +23,9 @@ from reviewer.github_client import (
     publish_review_decision,
     sync_human_approval,
 )
+from reviewer.diff_mapper import parse_unified_diff
 from reviewer.models import (
+    DiffStats,
     PRReviewVerdict,
     ReconciledDecision,
     ReviewFinding,
@@ -31,6 +33,7 @@ from reviewer.models import (
     RiskAssessment,
     TestAssessment,
 )
+from reviewer.risk import compute_deterministic_risk, reconcile_verdict_and_risk
 
 SAMPLE_REPO = "example/sample-repo"
 SAMPLE_REVIEWER_BOT = "sample-reviewer[bot]"
@@ -158,7 +161,7 @@ def _base_verdict(score: int, requires_human: bool) -> PRReviewVerdict:
     )
 
 
-def test_low_risk_clean_pr_approves_directly_without_inline_nit_threads() -> None:
+def test_low_risk_clean_pr_approves_directly_with_summary_only() -> None:
     client = FakeGitHubClient(
         pr_data={
             "number": 12,
@@ -167,26 +170,17 @@ def test_low_risk_clean_pr_approves_directly_without_inline_nit_threads() -> Non
             "labels": [],
         }
     )
-    nit = ReviewFinding(
-        criterion_id="CORE-READ-01",
-        severity="nit",
-        category="readability",
-        path="web/src/lib/calc.ts",
-        line=12,
-        title="Minor nit",
-        body="Could extract constant.",
-    )
     decision = ReconciledDecision(
         verdict="APPROVE",
         blocking_count=0,
-        non_blocking_count=1,
+        non_blocking_count=0,
         final_risk_score=18,
         final_risk_level="low",
         requires_human_review=False,
         risk_reasons=["Localized change"],
         inline_findings=[],
         summary_findings=[],
-        non_blocking_findings=[nit],
+        non_blocking_findings=[],
     )
 
     res = publish_review_decision(
@@ -208,7 +202,191 @@ def test_low_risk_clean_pr_approves_directly_without_inline_nit_threads() -> Non
     review_posts = [c for c in client.calls if c[0] == "POST" and c[1].endswith("/reviews")]
     assert len(review_posts) == 1
     assert "comments" not in review_posts[0][2]
-    assert "Minor nit" in review_posts[0][2]["body"]
+    assert "Non-Blocking" not in review_posts[0][2]["body"]
+    assert "Blocking Findings Outside Diff Hunks" not in review_posts[0][2]["body"]
+    issue_comment_posts = [
+        c for c in client.calls if c[0] == "POST" and c[1].endswith("/issues/12/comments")
+    ]
+    assert issue_comment_posts == []
+
+
+def test_all_findings_including_nits_posted_as_separate_actionable_comments() -> None:
+    diff_map = parse_unified_diff(
+        "diff --git a/web/src/lib/calc.ts b/web/src/lib/calc.ts\n"
+        "--- a/web/src/lib/calc.ts\n"
+        "+++ b/web/src/lib/calc.ts\n"
+        "@@ -10,2 +10,5 @@\n"
+        " export function calc() {\n"
+        "+  const a = 1;\n"
+        "+  const b = 2;\n"
+        "+  return a + b;\n"
+        " }\n"
+    )
+    client = FakeGitHubClient(
+        pr_data={
+            "number": 42,
+            "user": {"login": SAMPLE_AGENT_BOT},
+            "head": {"sha": "abc1234"},
+            "labels": [],
+        }
+    )
+    in_diff_nit = ReviewFinding(
+        criterion_id="CORE-READ-01",
+        severity="nit",
+        category="readability",
+        path="web/src/lib/calc.ts",
+        line=11,
+        title="Rename variable a",
+        body="Use a clearer variable name than `a`.",
+    )
+    in_diff_suggestion = ReviewFinding(
+        criterion_id="CORE-COMPLEX-01",
+        severity="suggestion",
+        category="readability",
+        path="web/src/lib/calc.ts",
+        line=12,
+        title="Inline trivial constant b",
+        body="Constant `b` can be simplified.",
+    )
+    out_of_diff_nit = ReviewFinding(
+        criterion_id="CORE-READ-01",
+        severity="nit",
+        category="readability",
+        path="web/src/lib/calc.ts",
+        line=250,
+        title="Out-of-diff nit title",
+        body="Out-of-diff nit body outside diff hunk.",
+    )
+    out_of_diff_blocking = ReviewFinding(
+        criterion_id="CORE-CORRECT-01",
+        severity="blocking",
+        category="correctness",
+        path="web/src/lib/caller.ts",
+        line=40,
+        title="Caller contract mismatch",
+        body="Caller in untouched file expects old return type.",
+    )
+    reopen_thread_finding = ReviewFinding(
+        criterion_id="CORE-READ-01",
+        severity="suggestion",
+        category="readability",
+        path="web/src/lib/calc.ts",
+        line=13,
+        title="Still unresolved prior suggestion",
+        body="Prior thread issue remains unaddressed.",
+        thread_id="PRRT_EXISTING_1",
+    )
+    prior_threads = [
+        PriorThreadInfo(
+            thread_id="PRRT_EXISTING_1",
+            path="web/src/lib/calc.ts",
+            line=13,
+            is_resolved=True,
+            started_by_reviewer=True,
+            human_participated=False,
+            first_body="**[CORE-READ-01]** prior suggestion",
+            criterion_id="CORE-READ-01",
+            resolved_by_login=SAMPLE_AGENT_BOT,
+            resolved_by_bot=True,
+            first_comment_database_id=7701,
+        )
+    ]
+
+    verdict = PRReviewVerdict(
+        verdict="APPROVE",
+        summary_bluf="Found actionable readability and caller issues.",
+        criteria_checked=["CORE-CORRECT-01", "CORE-READ-01", "CORE-COMPLEX-01"],
+        test_assessment=TestAssessment(adequate=True, summary="Tests pass.", missing_cases=[]),
+        risk_assessment=RiskAssessment(
+            score=18,
+            level="low",
+            requires_human_review=False,
+            rationale="Localized change.",
+            factors=["Localized change"],
+        ),
+        findings=[
+            in_diff_nit,
+            in_diff_suggestion,
+            out_of_diff_nit,
+            out_of_diff_blocking,
+            reopen_thread_finding,
+        ],
+    )
+    det = compute_deterministic_risk(
+        changed_files=["web/src/lib/calc.ts"],
+        stats=DiffStats(files_changed=1, non_test_files_changed=1, non_test_loc_changed=3),
+    )
+    decision = reconcile_verdict_and_risk(verdict, det, diff_map=diff_map)
+    assert decision.verdict == "REQUEST_CHANGES"
+    assert decision.blocking_count == 5
+    assert decision.non_blocking_count == 0
+    assert decision.non_blocking_findings == []
+
+    res = publish_review_decision(
+        client=client,
+        pr_data=client.pr_data,
+        reviews=[],
+        open_bot_threads=prior_threads,
+        verdict=verdict,
+        decision=decision,
+        human_login="alice",
+        round_num=2,
+        check_run_id=55,
+    )
+
+    assert res["review_event"] == "REQUEST_CHANGES"
+    assert res["check_conclusion"] == "failure"
+    assert res["label"] == LABEL_CHANGES_REQUESTED
+    assert res["reopened_threads"] == ["PRRT_EXISTING_1"]
+
+    # Summary reply must contain only summary metadata, zero embedded finding titles/bodies or optional sections.
+    review_posts = [c for c in client.calls if c[0] == "POST" and c[1].endswith("/reviews")]
+    assert len(review_posts) == 1
+    review_payload = review_posts[0][2]
+    summary_body = review_payload["body"]
+    assert "Actionable Findings" in summary_body
+    assert "`5`" in summary_body
+    assert "Non-Blocking" not in summary_body
+    assert "Blocking Findings Outside Diff Hunks" not in summary_body
+    for forbidden in (
+        "Rename variable a",
+        "Inline trivial constant b",
+        "Out-of-diff nit title",
+        "Caller contract mismatch",
+        "Still unresolved prior suggestion",
+    ):
+        assert forbidden not in summary_body
+
+    # In-diff findings (excluding the thread_id-matched one) become separate inline review comments.
+    inline_comments = review_payload.get("comments") or []
+    assert len(inline_comments) == 2
+    assert [c["line"] for c in inline_comments] == [11, 12]
+    assert "Rename variable a" in inline_comments[0]["body"]
+    assert "Inline trivial constant b" in inline_comments[1]["body"]
+
+    # Out-of-diff findings become individual standalone PR comments via POST /issues/42/comments.
+    standalone_posts = [
+        c for c in client.calls if c[0] == "POST" and c[1].endswith("/issues/42/comments")
+    ]
+    assert len(standalone_posts) == 2
+    assert "`web/src/lib/calc.ts:250`" in standalone_posts[0][2]["body"]
+    assert "Out-of-diff nit title" in standalone_posts[0][2]["body"]
+    assert "`web/src/lib/caller.ts:40`" in standalone_posts[1][2]["body"]
+    assert "Caller contract mismatch" in standalone_posts[1][2]["body"]
+
+    # Existing thread with matching thread_id replied in-thread without duplicate inline or standalone comment.
+    assert len(client.rest_reply_calls) == 1
+    assert client.rest_reply_calls[0][0].endswith("/pulls/42/comments/7701/replies")
+
+    # Check run reports all findings as failure annotations and omits Non-Blocking count.
+    check_patches = [c for c in client.calls if c[0] == "PATCH" and "/check-runs/" in c[1]]
+    assert len(check_patches) == 1
+    check_out = check_patches[0][2]["output"]
+    assert "Non-Blocking" not in check_out["summary"]
+    assert "Actionable Findings" in check_out["summary"]
+    assert len(check_out["annotations"]) == 5
+    assert all(a["annotation_level"] == "failure" for a in check_out["annotations"])
+
 
 
 def test_medium_risk_pr_flags_action_required_and_requests_multiple_humans() -> None:
