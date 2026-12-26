@@ -94,6 +94,8 @@ SCOUT_MAX_MODEL_CALLS = 14
 SCOUT_MAX_TOOL_CALLS = 28
 JUDGE_MAX_MODEL_CALLS = 4
 JUDGE_MAX_TOOL_CALLS = 6
+# Deterministic floor at or above shared-contract (35) / cross-stack (45) risk still escalates to Phase-2 Judge.
+ELEVATED_BLAST_RADIUS_FLOOR = 35
 _DEFAULT_PROMPTS = load_prompt_registry()
 FINALIZE_VERDICT_PROMPT = _DEFAULT_PROMPTS.get("finalize_verdict")
 FINALIZE_SCOUT_PROMPT = _DEFAULT_PROMPTS.get("finalize_scout")
@@ -890,16 +892,21 @@ def should_run_deep_judge(
     has_blocking = any(f.severity == "blocking" for f in draft.findings)
     if (
         has_blocking
-        or draft.verdict == "REQUEST_CHANGES"
+        or draft.verdict != "APPROVE"
         or draft.risk_assessment.requires_human_review
         or not draft.test_assessment.adequate
         or det_risk.floor_score >= risk_threshold
         or draft.risk_assessment.score >= risk_threshold
     ):
         return True, "scout_found_risk_or_blocking_findings"
+    if (
+        det_risk.floor_score >= ELEVATED_BLAST_RADIUS_FLOOR
+        or draft.risk_assessment.score >= ELEVATED_BLAST_RADIUS_FLOOR
+    ):
+        return True, "elevated_blast_radius"
     if is_docs_or_tests_only(changed_paths, extra_test_paths=extra_test_paths):
         return False, "clean_docs_or_tests_only"
-    return True, "production_code_verification"
+    return False, "clean_low_risk_scout"
 
 
 def build_scout_prompt(
