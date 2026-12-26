@@ -245,6 +245,25 @@ def test_score_to_level_partitioning_and_monotonicity(
     threshold=50,
     max_non_blocking=5,
 )
+@example(
+    llm_verdict="APPROVE",
+    llm_score=10,
+    llm_requires_human=False,
+    findings=[
+        ReviewFinding(
+            criterion_id="CORE-READ-01",
+            severity="nit",
+            category="readability",
+            path="src/app.py",
+            line=5,
+            title="Synthetic nit finding",
+            body="All findings including nits are actionable.",
+        )
+    ],
+    blocking_reports=[],
+    threshold=50,
+    max_non_blocking=5,
+)
 def test_reconcile_verdict_fail_closed_and_consistency(
     llm_verdict: str,
     llm_score: int,
@@ -254,7 +273,7 @@ def test_reconcile_verdict_fail_closed_and_consistency(
     threshold: int,
     max_non_blocking: int,
 ) -> None:
-    """Never approve with blockers, and never request changes without blockers."""
+    """Any finding (any severity) or Stage 1 blocker forces REQUEST_CHANGES; zero findings APPROVE."""
     evidence = (
         EvidenceSummary(
             scanners=tuple(blocking_reports),
@@ -284,19 +303,19 @@ def test_reconcile_verdict_fail_closed_and_consistency(
         evidence=evidence,
     )
 
-    has_input_blocker = bool(blocking_reports) or any(
-        f.severity == "blocking" for f in findings
-    )
+    has_input_actionable = bool(blocking_reports) or bool(findings)
     assert dec.blocking_count == len(dec.inline_findings) + len(dec.summary_findings)
     assert (dec.verdict == "REQUEST_CHANGES") == (dec.blocking_count > 0)
-    assert dec.non_blocking_count <= max_non_blocking
+    assert dec.non_blocking_count == 0
+    assert dec.non_blocking_findings == []
 
-    if has_input_blocker:
+    if has_input_actionable:
         assert dec.verdict == "REQUEST_CHANGES"
         assert dec.blocking_count >= 1
     else:
         assert dec.verdict == "APPROVE"
         assert dec.blocking_count == 0
+
 
 
 @PBT_SETTINGS

@@ -67,25 +67,62 @@ def test_small_bug_fix_is_low_risk_and_direct_merge_eligible() -> None:
         verdict="REQUEST_CHANGES",
         score=22,
         requires_human=False,
+        findings=[],
+    )
+    dec = reconcile_verdict_and_risk(verdict, det, diff_map={})
+    assert dec.verdict == "APPROVE"
+    assert dec.blocking_count == 0
+    assert dec.non_blocking_count == 0
+    assert dec.non_blocking_findings == []
+    assert dec.final_risk_score == 22
+    assert dec.final_risk_level == "low"
+    assert dec.requires_human_review is False
+
+
+def test_nit_and_suggestion_findings_force_request_changes() -> None:
+    diff_map = parse_unified_diff(
+        "diff --git a/web/src/lib/calc.ts b/web/src/lib/calc.ts\n"
+        "--- a/web/src/lib/calc.ts\n"
+        "+++ b/web/src/lib/calc.ts\n"
+        "@@ -8,2 +8,4 @@\n export function add(a: number, b: number) {\n+  const s = a + b;\n+  return s;\n }\n"
+    )
+    det = compute_deterministic_risk(
+        changed_files=["web/src/lib/calc.ts"],
+        stats=DiffStats(files_changed=1, non_test_files_changed=1, non_test_loc_changed=2),
+    )
+    verdict = _sample_verdict(
+        verdict="APPROVE",
+        score=15,
+        requires_human=False,
         findings=[
             ReviewFinding(
                 criterion_id="CORE-READ-01",
                 severity="nit",
                 category="readability",
                 path="web/src/lib/calc.ts",
-                line=10,
-                title="Minor helper rename",
-                body="Optional rename for clarity.",
-            )
+                line=9,
+                title="Rename temp variable",
+                body="Use a descriptive name instead of `s`.",
+            ),
+            ReviewFinding(
+                criterion_id="CORE-COMPLEX-01",
+                severity="suggestion",
+                category="readability",
+                path="web/src/lib/calc.ts",
+                line=99,
+                title="Out-of-diff helper extraction",
+                body="Extract repeated math logic into a shared helper.",
+            ),
         ],
     )
-    dec = reconcile_verdict_and_risk(verdict, det, diff_map={})
-    assert dec.verdict == "APPROVE"
-    assert dec.blocking_count == 0
-    assert dec.non_blocking_count == 1
-    assert dec.final_risk_score == 22
-    assert dec.final_risk_level == "low"
-    assert dec.requires_human_review is False
+    dec = reconcile_verdict_and_risk(verdict, det, diff_map=diff_map)
+    assert dec.verdict == "REQUEST_CHANGES"
+    assert dec.blocking_count == 2
+    assert dec.non_blocking_count == 0
+    assert dec.non_blocking_findings == []
+    assert len(dec.inline_findings) == 1
+    assert len(dec.summary_findings) == 1
+
 
 
 def test_large_diff_and_custom_risk_config() -> None:

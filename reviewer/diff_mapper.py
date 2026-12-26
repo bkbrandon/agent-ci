@@ -237,7 +237,7 @@ def run_git_diff(repo_dir: Path, base_ref: str, head_ref: str = "HEAD") -> str:
 
 @dataclass
 class PartitionedFindings:
-    """Findings routed cleanly between inline PR threads and summary/annotations."""
+    """Actionable findings routed between inline PR threads and standalone PR comments."""
 
     inline_blocking: list[ReviewFinding]
     summary_blocking: list[ReviewFinding]
@@ -249,17 +249,18 @@ def partition_findings_for_github(
     diff_map: dict[str, DiffFile],
     max_non_blocking: int = 5,
 ) -> PartitionedFindings:
-    """Validate diff hunk bounds so GitHub Review API never rejects with HTTP 422."""
+    """Validate diff hunk bounds for all findings so GitHub Review API never rejects with HTTP 422.
+
+    Every finding regardless of severity (`blocking`, `suggestion`, `nit`) is routed as an
+    actionable comment: in-diff findings go to `inline_blocking` and out-of-diff / deleted /
+    binary findings go to `summary_blocking`. `non_blocking` is always empty; `max_non_blocking`
+    is retained strictly for call-site backward compatibility.
+    """
+    _ = max_non_blocking
     inline_blocking: list[ReviewFinding] = []
     summary_blocking: list[ReviewFinding] = []
-    non_blocking: list[ReviewFinding] = []
 
     for f in findings:
-        if f.severity != "blocking":
-            if len(non_blocking) < max_non_blocking:
-                non_blocking.append(f)
-            continue
-
         df = diff_map.get(f.path.lstrip("./"))
         if df is None or df.is_deleted or df.is_binary:
             summary_blocking.append(f)
@@ -280,5 +281,6 @@ def partition_findings_for_github(
     return PartitionedFindings(
         inline_blocking=inline_blocking,
         summary_blocking=summary_blocking,
-        non_blocking=non_blocking,
+        non_blocking=[],
     )
+

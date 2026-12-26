@@ -889,9 +889,8 @@ def should_run_deep_judge(
     if has_prior_threads:
         return True, "prior_threads_verification"
     draft = scout_report.draft_verdict
-    has_blocking = any(f.severity == "blocking" for f in draft.findings)
     if (
-        has_blocking
+        bool(draft.findings)
         or draft.verdict != "APPROVE"
         or draft.risk_assessment.requires_human_review
         or not draft.test_assessment.adequate

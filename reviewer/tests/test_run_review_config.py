@@ -261,7 +261,8 @@ def test_build_review_prompt_includes_author_resolved_threads_with_thread_id() -
     assert "[HUMAN_THREAD]" in prompt
     assert "status=author_resolved, opener=human" in prompt
     assert "latest_reply: [agent-reply] Fixed in deadbeef" in prompt
-    assert "emit a `blocking` `ReviewFinding` with `thread_id`" in prompt
+    assert "emit a `ReviewFinding` with `thread_id`" in prompt
+    assert "Never classify findings as optional, non-blocking, or informational" in prompt
 
 
 def test_build_agent_config_vertex_validates_without_gemini_api_key(
@@ -713,6 +714,38 @@ def test_is_docs_or_tests_only_and_should_run_deep_judge() -> None:
     ) == (True, "prior_threads_verification")
     for risky_report in (
         ScoutReport(draft_verdict=_make_verdict(findings=[_make_blocking_finding()]), needs_deep_judge=False),
+        ScoutReport(
+            draft_verdict=_make_verdict(
+                findings=[
+                    ReviewFinding(
+                        criterion_id="CORE-READ-01",
+                        severity="nit",
+                        category="readability",
+                        path="api/internal/store/store.go",
+                        line=5,
+                        title="Rename variable",
+                        body="Clarify local variable name.",
+                    )
+                ]
+            ),
+            needs_deep_judge=False,
+        ),
+        ScoutReport(
+            draft_verdict=_make_verdict(
+                findings=[
+                    ReviewFinding(
+                        criterion_id="CORE-COMPLEX-01",
+                        severity="suggestion",
+                        category="readability",
+                        path="api/internal/store/store.go",
+                        line=8,
+                        title="Extract helper",
+                        body="Extract repeated condition into a helper.",
+                    )
+                ]
+            ),
+            needs_deep_judge=False,
+        ),
         ScoutReport(draft_verdict=_make_verdict(verdict="REQUEST_CHANGES"), needs_deep_judge=False),
         ScoutReport(draft_verdict=_make_verdict(adequate=False), needs_deep_judge=False),
         ScoutReport(draft_verdict=_make_verdict(requires_human_review=True), needs_deep_judge=False),

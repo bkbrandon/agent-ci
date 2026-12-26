@@ -282,8 +282,8 @@ def reconcile_verdict_and_risk(
     blocking_count = len(partitioned.inline_blocking) + len(summary_blocking)
     non_blocking_count = len(partitioned.non_blocking)
 
-    # Guarantee consistency: never allow REQUEST_CHANGES without a blocking finding,
-    # and never APPROVE while blocking findings or Stage 1 blocking failures exist.
+    # Guarantee consistency: every finding (including suggestion/nit) and every Stage 1
+    # blocking failure is actionable and forces REQUEST_CHANGES; APPROVE only on zero findings.
     final_verdict: VerdictType = "REQUEST_CHANGES" if blocking_count > 0 else "APPROVE"
 
     raw_score = max(0, min(100, verdict.risk_assessment.score))
