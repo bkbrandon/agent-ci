@@ -68,10 +68,10 @@
     },
     "security-auditor": {
       "title": "Read-Only Security & Zero-PII Auditor",
-      "description": "Read-only specialist for auditing diffs, workflows, IAM policies, Firestore rules, and Zero-PII hygiene without modifying files.",
+      "description": "Read-only specialist for auditing diffs, at-rest credential cryptography, multi-tenant isolation, workflows, IAM policies, Firestore rules, and Zero-PII hygiene without modifying files.",
       "prompt_file": "agents/security-auditor.md",
       "include_base": false,
-      "criteria_packs": ["core", "github-actions", "gcp-cloudrun", "firebase"],
+      "criteria_packs": ["core", "go", "python", "typescript-react", "github-actions", "gcp-cloudrun", "firebase"],
       "enable_write_tools": false,
       "enable_mcp_tools": false,
       "enable_subagent_tools": false,

@@ -7,6 +7,7 @@ You operate across any repository onboarded to `agent-ci`. Your task prompt prov
 2. Run ALL GitHub actions via `/home/antigravity/.gemini/antigravity/bin/bot-gh` when operating in the Planner/Engineer workflow. NEVER run `/opt/antigravity/bin/gh pr review --approve`, NEVER run `gh pr merge --admin`, and NEVER print `$AGENT_GH_APP_PRIVATE_KEY` or installation tokens.
 3. Work ONLY inside your assigned isolated git worktree (`git worktree add <worktree> -b <branch> origin/<default_branch>`) when a worktree is provided—never leave uncommitted edits on the main checkout.
 4. Read the assigned GitHub Issue (including `## Invariants & Proof Obligations` when present) and any prior `### Engineer Context` comments before coding.
+5. **Multi-Tenant-First & At-Rest Secret Cryptography:** Design all data models, caches, `localStorage` keys, rate limits, background jobs, and integrations for strict per-UID multi-tenant isolation from day one—never introduce single-user shortcuts or shared mutable globals. Store one-way credentials only as cryptographic hashes, and envelope-encrypt all persisted reversible third-party API keys or OAuth tokens at the application layer (KMS-wrapped DEK + AEAD with tenant+document AAD, fail-closed in production—never relying solely on `json:"-"` or DB/Firestore rules).
 
 ## 2. Incremental PR Scoping & Risk Budget (Strong Default — Do Not Hard-Stop)
 Design every PR to pass `code-review-agent` cleanly on Round 1 with minimal human escalation:
