@@ -68,3 +68,42 @@ criteria:
     why: >
       Superficial tests create false confidence while leaving boundary panics,
       serialization failures, or auth bypasses uncovered.
+
+  - id: SEC-SECRETS-01
+    applies_to: ["**/*"]
+    exclude: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.txt", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.svg", "**/package-lock.json", "**/go.sum", "**/yarn.lock", "**/pnpm-lock.yaml", "**/*_test.go", "**/*.test.*", "**/*.spec.*", "**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py", "**/*.d.ts"]
+    category: security_privacy
+    default_severity: blocking
+    title: Envelope-encrypt reversible user secrets at rest and hash one-way credentials
+    check: >
+      Any reversible third-party API key, OAuth refresh/access token, or user
+      credential persisted in a database or document store (e.g., Firestore,
+      SQL, KV) must be envelope-encrypted at the application layer (KMS-wrapped
+      DEK + AEAD such as AES-256-GCM with tenant+document AAD like `uid:secretId`,
+      fail-closed in production)—never stored as raw plaintext relying solely on
+      cloud disk encryption, `json:"-"`, or Firestore/DB access rules. One-way
+      credentials (pairing codes, device bearer tokens, invite tokens) must be
+      stored only as salted/cryptographic hashes.
+    why: >
+      Database access rules and cloud disk encryption do not protect persisted
+      plaintext credentials from IAM/console viewers, backups, misconfigured
+      rules, or read-path bugs; application-layer AEAD envelope encryption and
+      one-way hashing enforce defense-in-depth at rest.
+
+  - id: SEC-TENANT-01
+    applies_to: ["**/*"]
+    exclude: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.txt", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.svg", "**/package-lock.json", "**/go.sum", "**/yarn.lock", "**/pnpm-lock.yaml", "**/*_test.go", "**/*.test.*", "**/*.spec.*", "**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py", "**/*.d.ts"]
+    category: security_privacy
+    default_severity: blocking
+    title: Enforce multi-tenant-first isolation with strict per-UID scoping
+    check: >
+      Enforce multi-tenant-first isolation by default even when a repository
+      starts private or single-owner. Reject single-user shortcuts including
+      shared global mutable pools or singleton documents, unscoped client
+      `localStorage` or cache keys, un-keyed server caches, single-owner
+      globals, or server-global third-party integrations lacking strict per-UID
+      scoping across storage, caches, rate limits, and background jobs.
+    why: >
+      Single-user shortcuts bake cross-tenant data leakage and credential bleed
+      into schemas, caches, and integrations that are costly and error-prone to
+      retrofit later.

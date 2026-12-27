@@ -249,3 +249,16 @@ def test_flatten_system_instructions_handles_variants() -> None:
         == "ID\n\nSec 1\n\nSec 2"
     )
     assert flatten_system_instructions(SimpleNamespace(text="custom body")) == "custom body"
+
+
+def test_scout_and_judge_prompts_include_secret_cryptography_guidance() -> None:
+    reg = load_prompt_registry()
+    for sys_name in ("scout_system", "judge_system"):
+        text = reg.get(sys_name)
+        lowered = text.lower()
+        assert "envelope encryption" in lowered or "envelope-encrypted" in lowered
+        assert "one-way" in lowered and ("hash" in lowered)
+        assert 'json:"-"' in text
+        assert "firestore" in lowered and "rules" in lowered
+        assert "multi-tenant" in lowered
+        assert "single-user" in lowered

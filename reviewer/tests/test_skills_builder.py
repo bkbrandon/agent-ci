@@ -61,7 +61,15 @@ def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> No
     assert "role=go-engineer" in go_compiled
     assert "Shared Autonomous Senior Engineer Protocol" in go_compiled
     assert "Role Specialization: `go-engineer`" in go_compiled
-    for expected_id in ("CORE-CORRECT-01", "GO-CTX-01", "GO-ERR-01", "GO-RACE-01", "GO-TEST-01"):
+    for expected_id in (
+        "CORE-CORRECT-01",
+        "SEC-SECRETS-01",
+        "SEC-TENANT-01",
+        "GO-CTX-01",
+        "GO-ERR-01",
+        "GO-RACE-01",
+        "GO-TEST-01",
+    ):
         assert expected_id in go_compiled
 
     # 2. Verify standalone direct-coding stack skills omit subagent base protocol and include criteria
@@ -71,7 +79,15 @@ def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> No
     assert "Go (*.go)" in meta["description"]
     assert "Shared Autonomous Senior Engineer Protocol" not in body
     assert "Role Specialization: `go-engineer`" in body
-    for expected_id in ("CORE-CORRECT-01", "GO-CTX-01", "GO-ERR-01", "GO-RACE-01", "GO-TEST-01"):
+    for expected_id in (
+        "CORE-CORRECT-01",
+        "SEC-SECRETS-01",
+        "SEC-TENANT-01",
+        "GO-CTX-01",
+        "GO-ERR-01",
+        "GO-RACE-01",
+        "GO-TEST-01",
+    ):
         assert expected_id in body
 
     for skill_name, expected_id in (
@@ -83,6 +99,8 @@ def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> No
         s_meta, s_body = builder.parse_frontmatter(text)
         assert s_meta["name"] == skill_name
         assert expected_id in s_body
+        assert "SEC-SECRETS-01" in s_body
+        assert "SEC-TENANT-01" in s_body
         assert "Shared Autonomous Senior Engineer Protocol" not in s_body
 
     # 3. Verify read-only security-auditor omits writable base engineer protocol
@@ -91,9 +109,23 @@ def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> No
     ).read_text(encoding="utf-8")
     assert "write_tools=false" in auditor_compiled
     assert "Shared Autonomous Senior Engineer Protocol" not in auditor_compiled
+    assert "SEC-SECRETS-01" in auditor_compiled
+    assert "SEC-TENANT-01" in auditor_compiled
     assert "GHA-SEC-01" in auditor_compiled
     assert "INFRA-SCALEZERO-01" in auditor_compiled
     assert "FB-RULES-01" in auditor_compiled
+
+    by_name = {item["name"]: item for item in summary}
+    for skill_name in (
+        "agent-roster",
+        "go-standards",
+        "ts-react-standards",
+        "python-standards",
+        "infra-standards",
+    ):
+        assert by_name[skill_name]["over_soft_cap"] is False, (
+            f"{skill_name} exceeded soft cap: {by_name[skill_name]['soft_cap_warnings']}"
+        )
 
     # 4. Verify planner-engineer-workflow bundles executable root bot scripts byte-for-byte
     for script_name in ("bot-gh", "upload-pr-screenshot"):
