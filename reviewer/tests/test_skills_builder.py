@@ -571,3 +571,68 @@ def test_skill_md_soft_cap_boundaries_and_cli_warning(
     workflow = next(i for i in real_parsed if i["name"] == "planner-engineer-workflow")
     assert workflow["over_soft_cap"] is True
     assert workflow["skill_md_bytes"] > builder.SOFT_SKILL_MD_BYTES
+
+
+def test_security_hardening_propagates_to_roster_and_standalone_skills(
+    tmp_path: Path,
+) -> None:
+    summary = builder.build_skills(REPO_ROOT, out_dir=tmp_path)
+    by_name = {item["name"]: item for item in summary}
+
+    for skill_name in (
+        "agent-roster",
+        "go-standards",
+        "ts-react-standards",
+        "python-standards",
+        "infra-standards",
+    ):
+        assert by_name[skill_name]["over_soft_cap"] is False, (
+            f"{skill_name} exceeded soft cap: {by_name[skill_name]['soft_cap_warnings']}"
+        )
+
+    auditor = (
+        tmp_path / "agent-roster" / "compiled" / "security-auditor.md"
+    ).read_text(encoding="utf-8")
+    assert "packs=core,go,python,typescript-react,github-actions,gcp-cloudrun,firebase" in auditor
+    for cid in (
+        "CORE-CORRECT-01",
+        "GO-CTX-01",
+        "PY-SEC-01",
+        "TS-STRICT-01",
+        "GHA-SEC-01",
+        "INFRA-SCALEZERO-01",
+        "FB-RULES-01",
+    ):
+        assert cid in auditor, f"security-auditor missing criterion {cid}"
+    for marker in (
+        "At-Rest Credential Cryptography & Multi-Tenant Isolation",
+        "`Set`",
+        "`Insert`",
+        "`Update`",
+        "AES-256-GCM",
+        "uid:secretId",
+        "absence-of-control",
+    ):
+        assert marker in auditor, f"security-auditor missing marker {marker!r}"
+
+    write_roles = (
+        "general-engineer",
+        "go-engineer",
+        "infra-engineer",
+        "python-engineer",
+        "ts-react-engineer",
+    )
+    for role in write_roles:
+        compiled = (tmp_path / "agent-roster" / "compiled" / f"{role}.md").read_text(
+            encoding="utf-8"
+        )
+        assert "Multi-Tenant-First & At-Rest Secret Cryptography" in compiled
+        assert "envelope-encrypt" in compiled
+
+    go_skill = (tmp_path / "go-standards" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Multi-Tenant Isolation & Secret Persistence" in go_skill
+    assert "uid:secretId" in go_skill
+
+    infra_skill = (tmp_path / "infra-standards" / "SKILL.md").read_text(encoding="utf-8")
+    assert "SEC-SECRETS-01" in infra_skill
+    assert "least-privilege KMS keys" in infra_skill
