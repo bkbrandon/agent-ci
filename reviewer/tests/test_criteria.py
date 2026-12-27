@@ -35,11 +35,14 @@ def test_shipped_criteria_packs_validate_cleanly() -> None:
         ],
         schema_path=DEFAULT_CRITERION_SCHEMA_PATH,
     )
-    assert len(criteria) >= 16
-    ids = {c.id for c in criteria}
+    assert len(criteria) >= 18
+    by_id = {c.id: c for c in criteria}
+    ids = set(by_id.keys())
     assert {
         "CORE-CORRECT-01",
         "TEST-ADEQUACY-01",
+        "SEC-SECRETS-01",
+        "SEC-TENANT-01",
         "GO-CTX-01",
         "TS-STRICT-01",
         "REACT-HOOKS-01",
@@ -50,6 +53,58 @@ def test_shipped_criteria_packs_validate_cleanly() -> None:
         "GHA-SEC-01",
         "UX-SCREENSHOT-01",
     }.issubset(ids)
+    for sec_id in ("SEC-SECRETS-01", "SEC-TENANT-01"):
+        assert by_id[sec_id].default_severity == "blocking"
+        assert by_id[sec_id].category == "security_privacy"
+
+
+def test_security_secrets_and_tenant_criteria_matching_and_hygiene() -> None:
+    criteria = load_layered_criteria(
+        packs_dir=DEFAULT_PACKS_DIR,
+        pack_names=["core", "go", "firebase"],
+        schema_path=DEFAULT_CRITERION_SCHEMA_PATH,
+    )
+    by_id = {c.id: c for c in criteria}
+
+    for target_path in (
+        "api/internal/store/secrets.go",
+        "services/auth/tokens.py",
+        "web/src/lib/storage.ts",
+        "migrations/001_secrets.sql",
+        "firebase/firestore.rules",
+    ):
+        matched_ids = {c.id for c in filter_criteria_for_paths(criteria, [target_path])}
+        assert "SEC-SECRETS-01" in matched_ids, f"SEC-SECRETS-01 missed {target_path}"
+        assert "SEC-TENANT-01" in matched_ids, f"SEC-TENANT-01 missed {target_path}"
+
+    for excluded_path in (
+        "README.md",
+        "docs/diagram.png",
+        "go.sum",
+        "package-lock.json",
+        "api/internal/store/secrets_test.go",
+        "web/src/lib/storage.test.ts",
+        "tests/test_tokens.py",
+    ):
+        matched_ids = {c.id for c in filter_criteria_for_paths(criteria, [excluded_path])}
+        assert "SEC-SECRETS-01" not in matched_ids, f"SEC-SECRETS-01 matched {excluded_path}"
+        assert "SEC-TENANT-01" not in matched_ids, f"SEC-TENANT-01 matched {excluded_path}"
+
+    fb_rules = by_id["FB-RULES-01"]
+    assert "SEC-SECRETS-01" in fb_rules.check
+    assert "envelope encryption" in fb_rules.check.lower()
+    assert "multi-tenant-first" in fb_rules.check.lower()
+    assert "per-uid" in fb_rules.check.lower()
+
+    fb_offline = by_id["FB-OFFLINE-01"]
+    assert "localStorage" in fb_offline.check
+    assert "per UID" in fb_offline.check
+
+    for pack_file in ("firebase.yaml", "go.yaml"):
+        text = (DEFAULT_PACKS_DIR / pack_file).read_text(encoding="utf-8").lower()
+        assert "rules alone are sufficient" not in text
+        assert "single-user mode" not in text
+        assert "single-user app" not in text
 
 
 def test_filter_criteria_matches_language_and_excludes_test_only_rules() -> None:
