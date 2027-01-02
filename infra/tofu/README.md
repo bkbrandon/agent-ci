@@ -165,7 +165,7 @@ Confirm **0 destroys / 0 replaces** (and inspect any attribute diff on `github_p
 
 `enable_tofu_ci_wif` defaults to `false` and creates **zero** resources. When flipped to `true` in Phase 3 (alongside `tofu_ci_state_bucket` and `tofu_ci_repo`), the module creates:
 
-- `tofu-planner` SA with `roles/viewer`, `roles/iam.securityReviewer`, bucket `roles/storage.objectUser`, and a dedicated `github-tofu-plan-oidc` provider restricted to `pull_request` events on `tofu_ci_repo`.
+- `tofu-planner` SA with control-plane-only viewer roles (`roles/iam.securityReviewer`, `roles/secretmanager.viewer`, `roles/serviceusage.serviceUsageViewer`), read-only bucket `roles/storage.objectViewer` (use `tofu plan -lock=false` on PRs), and a dedicated `github-tofu-plan-oidc` provider restricted to `pull_request` events on `tofu_ci_repo`.
 - `tofu-applier` SA with bucket `roles/storage.objectUser`, optional `tofu_applier_project_roles`, and a dedicated `github-tofu-apply-oidc` provider restricted to `refs/heads/main` and `tofu_ci_environment` (default `tofu-shared`).
 
 ## Local Validation

@@ -137,4 +137,14 @@ run "tofu_ci_wif_enabled_creates_isolated_providers" {
     condition     = google_iam_workload_identity_pool_provider.github_tofu_apply_oidc[0].attribute_condition == "assertion.repository == 'example-org/agent-ci' && assertion.ref == 'refs/heads/main' && assertion.environment == 'tofu-shared'"
     error_message = "Unexpected tofu apply OIDC condition"
   }
+
+  assert {
+    condition     = google_storage_bucket_iam_member.tofu_planner_state[0].role == "roles/storage.objectViewer"
+    error_message = "tofu_planner_state must be read-only (roles/storage.objectViewer), got ${google_storage_bucket_iam_member.tofu_planner_state[0].role}"
+  }
+
+  assert {
+    condition     = toset(keys(google_project_iam_member.tofu_planner_roles)) == toset(["roles/iam.securityReviewer", "roles/secretmanager.viewer", "roles/serviceusage.serviceUsageViewer"])
+    error_message = "tofu_planner_roles must contain strictly control-plane viewer roles (no broad roles/viewer)"
+  }
 }

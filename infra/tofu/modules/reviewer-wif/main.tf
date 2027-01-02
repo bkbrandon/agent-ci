@@ -18,8 +18,9 @@ locals {
   ])
 
   tofu_planner_project_roles = toset([
-    "roles/viewer",
     "roles/iam.securityReviewer",
+    "roles/secretmanager.viewer",
+    "roles/serviceusage.serviceUsageViewer",
   ])
 
   # Mirrors scripts/setup-reviewer-wif.sh CEL construction verbatim for zero-diff import.
@@ -235,7 +236,7 @@ resource "google_storage_bucket_iam_member" "tofu_planner_state" {
   count = var.enable_tofu_ci_wif ? 1 : 0
 
   bucket = var.tofu_ci_state_bucket
-  role   = "roles/storage.objectUser"
+  role   = "roles/storage.objectViewer"
   member = "serviceAccount:${google_service_account.tofu_planner[0].email}"
 }
 
