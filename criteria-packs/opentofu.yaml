@@ -19,7 +19,7 @@ criteria:
       HTTP `409 Revision already exists` errors on Cloud Run v2 updates.
 
   - id: TOFU-HYGIENE-01
-    applies_to: ["infra/tofu/**", "**/*.tf", "**/*.tfvars*"]
+    applies_to: ["infra/tofu/**", "**/*.tf", "**/*.tfvars*", "**/*.tfstate*", "**/.terraform.lock.hcl"]
     exclude: []
     category: security_privacy
     default_severity: blocking

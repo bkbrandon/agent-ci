@@ -182,6 +182,16 @@ def test_opentofu_criteria_matching() -> None:
     }
     assert tfvars_ids == {"TOFU-HYGIENE-01"}
 
+    for hygiene_only_path in (
+        "envs/prod/terraform.tfstate",
+        "envs/prod/terraform.tfstate.backup",
+        "envs/prod/.terraform.lock.hcl",
+    ):
+        matched_ids = {
+            c.id for c in filter_criteria_for_paths(criteria, [hygiene_only_path])
+        }
+        assert matched_ids == {"TOFU-HYGIENE-01"}, f"unexpected match for {hygiene_only_path}: {matched_ids}"
+
     assert filter_criteria_for_paths(criteria, ["README.md"]) == []
     assert filter_criteria_for_paths(criteria, [".github/workflows/ci.yml"]) == []
 
