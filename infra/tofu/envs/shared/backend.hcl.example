@@ -1,0 +1,2 @@
+bucket = "your-reviewer-gcp-project-tofu-state"
+prefix = "agent-ci/shared"
