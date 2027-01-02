@@ -1,0 +1,38 @@
+criteria:
+  - id: TOFU-CLOUDRUN-01
+    applies_to: ["infra/tofu/**", "**/*.tf", ".github/workflows/deploy*.yml", ".github/workflows/deploy*.yaml", "infra/Makefile"]
+    exclude: []
+    category: architecture
+    default_severity: blocking
+    title: Keep Cloud Run config in OpenTofu and deploy immutable image digests only
+    check: >
+      Prohibit Cloud Run runtime config flags (`--set-env-vars`, `--update-env-vars`,
+      `--memory`, `--cpu`, `--min-instances`, `--max-instances`, `--timeout`,
+      `--service-account`, `--allow-unauthenticated`, `--revision-suffix`, or inline
+      `--tag`) in app deploy workflows and Makefiles; require immutable
+      `@sha256:<digest>` image-only updates (`gcloud run {services,jobs} update
+      --image`). In OpenTofu Cloud Run resources, forbid `template[0].revision` in
+      `lifecycle.ignore_changes` (only ignore `client`, `client_version`, and the
+      container image field).
+    why: >
+      Prevents configuration drift between OpenTofu and CI/CD pipelines and avoids
+      HTTP `409 Revision already exists` errors on Cloud Run v2 updates.
+
+  - id: TOFU-HYGIENE-01
+    applies_to: ["infra/tofu/**", "**/*.tf", "**/*.tfvars*", "**/*.tfstate*", "**/.terraform.lock.hcl"]
+    exclude: []
+    category: security_privacy
+    default_severity: blocking
+    title: Enforce OpenTofu version pinning, safe state/lifecycle guards, and zero-PII HCL
+    check: >
+      Require pinned OpenTofu `>= 1.13.0` with multi-platform `.terraform.lock.hcl`
+      files committed, empty `backend "gcs" {}` blocks (no hardcoded bucket or
+      prefix in HCL), `min_instance_count = 0` unless an always-warm exception is
+      documented, `prevent_destroy = true` on stateful resources (KMS keys,
+      Firestore DBs, GCS buckets), and no `local-exec` provisioners. Reject any
+      real GCP project IDs, personal emails, Sheet or Drive IDs, or secrets in
+      `.tf`, `*.example`, or committed `tfstate` files.
+    why: >
+      Ensures reproducible multi-environment plans, protects idle spend and
+      stateful data from accidental destruction, eliminates shell-escape risks,
+      and preserves public zero-PII hygiene.

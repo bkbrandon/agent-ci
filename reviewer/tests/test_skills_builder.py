@@ -113,6 +113,8 @@ def test_build_skills_assembles_compiled_roles_and_scripts(tmp_path: Path) -> No
     assert "SEC-TENANT-01" in auditor_compiled
     assert "GHA-SEC-01" in auditor_compiled
     assert "INFRA-SCALEZERO-01" in auditor_compiled
+    assert "TOFU-CLOUDRUN-01" in auditor_compiled
+    assert "TOFU-HYGIENE-01" in auditor_compiled
     assert "FB-RULES-01" in auditor_compiled
 
     by_name = {item["name"]: item for item in summary}
@@ -625,7 +627,7 @@ def test_security_hardening_propagates_to_roster_and_standalone_skills(
     auditor = (
         tmp_path / "agent-roster" / "compiled" / "security-auditor.md"
     ).read_text(encoding="utf-8")
-    assert "packs=core,go,python,typescript-react,github-actions,gcp-cloudrun,firebase" in auditor
+    assert "packs=core,go,python,typescript-react,github-actions,gcp-cloudrun,opentofu,firebase" in auditor
     for cid in (
         "CORE-CORRECT-01",
         "GO-CTX-01",
@@ -633,6 +635,8 @@ def test_security_hardening_propagates_to_roster_and_standalone_skills(
         "TS-STRICT-01",
         "GHA-SEC-01",
         "INFRA-SCALEZERO-01",
+        "TOFU-CLOUDRUN-01",
+        "TOFU-HYGIENE-01",
         "FB-RULES-01",
     ):
         assert cid in auditor, f"security-auditor missing criterion {cid}"
@@ -667,4 +671,6 @@ def test_security_hardening_propagates_to_roster_and_standalone_skills(
 
     infra_skill = (tmp_path / "infra-standards" / "SKILL.md").read_text(encoding="utf-8")
     assert "SEC-SECRETS-01" in infra_skill
+    assert "TOFU-CLOUDRUN-01" in infra_skill
+    assert "TOFU-HYGIENE-01" in infra_skill
     assert "least-privilege KMS keys" in infra_skill

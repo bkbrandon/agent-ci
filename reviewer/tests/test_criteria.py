@@ -29,13 +29,14 @@ def test_shipped_criteria_packs_validate_cleanly() -> None:
             "typescript-react",
             "python",
             "gcp-cloudrun",
+            "opentofu",
             "firebase",
             "github-actions",
             "ux-screenshots",
         ],
         schema_path=DEFAULT_CRITERION_SCHEMA_PATH,
     )
-    assert len(criteria) >= 18
+    assert len(criteria) >= 20
     by_id = {c.id: c for c in criteria}
     ids = set(by_id.keys())
     assert {
@@ -49,6 +50,8 @@ def test_shipped_criteria_packs_validate_cleanly() -> None:
         "PY-ERR-01",
         "PY-SEC-01",
         "INFRA-SCALEZERO-01",
+        "TOFU-CLOUDRUN-01",
+        "TOFU-HYGIENE-01",
         "FB-RULES-01",
         "GHA-SEC-01",
         "UX-SCREENSHOT-01",
@@ -56,6 +59,10 @@ def test_shipped_criteria_packs_validate_cleanly() -> None:
     for sec_id in ("SEC-SECRETS-01", "SEC-TENANT-01"):
         assert by_id[sec_id].default_severity == "blocking"
         assert by_id[sec_id].category == "security_privacy"
+    assert by_id["TOFU-CLOUDRUN-01"].default_severity == "blocking"
+    assert by_id["TOFU-CLOUDRUN-01"].category == "architecture"
+    assert by_id["TOFU-HYGIENE-01"].default_severity == "blocking"
+    assert by_id["TOFU-HYGIENE-01"].category == "security_privacy"
 
 
 def test_security_secrets_and_tenant_criteria_matching_and_hygiene() -> None:
@@ -136,6 +143,57 @@ def test_filter_criteria_matches_language_and_excludes_test_only_rules() -> None
 
     fb_paths = {c.id for c in filter_criteria_for_paths(criteria, ["firebase/firestore.rules"])}
     assert "FB-RULES-01" in fb_paths
+
+
+def test_opentofu_criteria_matching() -> None:
+    criteria = load_layered_criteria(
+        packs_dir=DEFAULT_PACKS_DIR,
+        pack_names=["opentofu"],
+        schema_path=DEFAULT_CRITERION_SCHEMA_PATH,
+    )
+    assert {c.id for c in criteria} == {"TOFU-CLOUDRUN-01", "TOFU-HYGIENE-01"}
+
+    tf_ids = {
+        c.id
+        for c in filter_criteria_for_paths(
+            criteria, ["infra/tofu/modules/env/cloud_run.tf"]
+        )
+    }
+    assert tf_ids == {"TOFU-CLOUDRUN-01", "TOFU-HYGIENE-01"}
+
+    deploy_wf_ids = {
+        c.id
+        for c in filter_criteria_for_paths(
+            criteria, [".github/workflows/deploy-api.yml"]
+        )
+    }
+    assert deploy_wf_ids == {"TOFU-CLOUDRUN-01"}
+
+    makefile_ids = {
+        c.id for c in filter_criteria_for_paths(criteria, ["infra/Makefile"])
+    }
+    assert makefile_ids == {"TOFU-CLOUDRUN-01"}
+
+    tfvars_ids = {
+        c.id
+        for c in filter_criteria_for_paths(
+            criteria, ["envs/prod/terraform.tfvars.example"]
+        )
+    }
+    assert tfvars_ids == {"TOFU-HYGIENE-01"}
+
+    for hygiene_only_path in (
+        "envs/prod/terraform.tfstate",
+        "envs/prod/terraform.tfstate.backup",
+        "envs/prod/.terraform.lock.hcl",
+    ):
+        matched_ids = {
+            c.id for c in filter_criteria_for_paths(criteria, [hygiene_only_path])
+        }
+        assert matched_ids == {"TOFU-HYGIENE-01"}, f"unexpected match for {hygiene_only_path}: {matched_ids}"
+
+    assert filter_criteria_for_paths(criteria, ["README.md"]) == []
+    assert filter_criteria_for_paths(criteria, [".github/workflows/ci.yml"]) == []
 
 
 def test_layered_criteria_override_and_disable_ids(tmp_path: Path) -> None:
