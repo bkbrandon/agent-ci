@@ -1,0 +1,27 @@
+# Copy this file out of git, fill in real values, and upload to:
+#   gs://<state-bucket>/config/shared.tfvars
+# Never commit real GCP project IDs, GitHub owner/repo names, or secret payloads.
+
+project_id = "your-reviewer-gcp-project"
+region     = "us-east4"
+
+# Provide allowed_repos, github_owner, or both.
+allowed_repos = [
+  "example-org/example-repo",
+]
+github_owner = ""
+
+# Optional: restrict OIDC tokens to reusable workflows inside one repository.
+restrict_workflow_repo = "example-org/agent-ci"
+
+# Set true to manage pr-agent SA + empty Secret Manager shells (PEMs uploaded out-of-band).
+enable_secret_manager = false
+reviewer_secret_name  = "reviewer-gh-app-private-key"
+agent_secret_name     = "agent-gh-app-private-key"
+
+# Phase 3 opt-in stub (keep false until CI-managed OpenTofu rollout).
+enable_tofu_ci_wif         = false
+tofu_ci_state_bucket       = ""
+tofu_ci_repo               = ""
+tofu_ci_environment        = "tofu-shared"
+tofu_applier_project_roles = []
