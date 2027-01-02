@@ -1,0 +1,122 @@
+name: Reusable OpenTofu Validate
+
+on:
+  workflow_call:
+    inputs:
+      tofu_root:
+        description: 'Relative path inside caller repository containing OpenTofu modules/ and envs/'
+        type: string
+        required: false
+        default: 'infra/tofu'
+      tofu_version:
+        description: 'OpenTofu CLI version to install'
+        type: string
+        required: false
+        default: '1.13.14'
+      check_lockfile:
+        description: 'Require valid .terraform.lock.hcl with linux_amd64 hashes in every envs/* directory'
+        type: boolean
+        required: false
+        default: true
+      checkout_ref:
+        description: 'Optional git ref to check out (defaults to the triggering commit/ref)'
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+jobs:
+  validate:
+    name: OpenTofu Format & Validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ inputs.tofu_version }}
+          tofu_wrapper: false
+
+      - name: Format, syntax check, and validate OpenTofu
+        env:
+          TOFU_ROOT: ${{ inputs.tofu_root }}
+          CHECK_LOCKFILE: ${{ inputs.check_lockfile }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          # Reject empty, absolute, flag-like, or newline-bearing paths before normalizing.
+          if [[ -z "${TOFU_ROOT}" || "${TOFU_ROOT}" == /* || "${TOFU_ROOT}" == -* || "${TOFU_ROOT}" == *$'\n'* || "${TOFU_ROOT}" == *$'\r'* ]]; then
+            echo "::error::tofu_root must be a non-empty relative path without leading '/' or '-'"
+            exit 1
+          fi
+          while [[ "${TOFU_ROOT}" == */ ]]; do
+            TOFU_ROOT="${TOFU_ROOT%/}"
+          done
+          if [[ -z "${TOFU_ROOT}" || "${TOFU_ROOT}" == ".." || "${TOFU_ROOT}" == ../* || "${TOFU_ROOT}" == */../* || "${TOFU_ROOT}" == */.. ]]; then
+            echo "::error::tofu_root must not contain parent directory traversal ('..')"
+            exit 1
+          fi
+          if [[ ! -d "${TOFU_ROOT}" ]]; then
+            echo "::error::tofu_root directory does not exist: ${TOFU_ROOT}"
+            exit 1
+          fi
+
+          echo "==> Checking OpenTofu formatting under ${TOFU_ROOT}"
+          tofu fmt -check -diff -recursive "${TOFU_ROOT}"
+
+          for script in "${TOFU_ROOT}"/*.sh; do
+            [ -f "${script}" ] || continue
+            echo "==> Checking shell syntax: ${script}"
+            bash -n "${script}"
+          done
+
+          validated_count=0
+
+          for dir in "${TOFU_ROOT}"/modules/*; do
+            [ -d "${dir}" ] || continue
+            echo "==> Validating module ${dir}"
+            tofu -chdir="${dir}" init -backend=false -input=false
+            tofu -chdir="${dir}" validate
+            validated_count=$((validated_count + 1))
+          done
+
+          for dir in "${TOFU_ROOT}"/envs/*; do
+            [ -d "${dir}" ] || continue
+            echo "==> Validating environment ${dir}"
+            init_args=(-backend=false -input=false)
+            if [[ "${CHECK_LOCKFILE}" == "true" ]]; then
+              lockfile="${dir}/.terraform.lock.hcl"
+              if [[ ! -s "${lockfile}" ]]; then
+                echo "::error::Missing or empty lockfile: ${lockfile}"
+                exit 1
+              fi
+              if ! grep -q '^provider "' "${lockfile}" || ! grep -q '^[[:space:]]*hashes = \[' "${lockfile}"; then
+                echo "::error::Invalid OpenTofu lockfile format (missing provider/hashes blocks): ${lockfile}"
+                exit 1
+              fi
+              # -lockfile=readonly verifies linux_amd64 provider hashes natively on ubuntu-latest.
+              init_args+=(-lockfile=readonly)
+            fi
+            tofu -chdir="${dir}" init "${init_args[@]}"
+            tofu -chdir="${dir}" validate
+            validated_count=$((validated_count + 1))
+          done
+
+          if [[ "${validated_count}" -eq 0 ]]; then
+            echo "::error::No OpenTofu modules or environments found under '${TOFU_ROOT}/modules/*' or '${TOFU_ROOT}/envs/*'"
+            exit 1
+          fi
+          echo "Validated ${validated_count} OpenTofu director(ies) under ${TOFU_ROOT}."
